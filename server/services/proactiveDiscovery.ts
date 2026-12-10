@@ -252,12 +252,13 @@ interface SearchExtractedLead {
 
 function extractJsonArrayFromText(rawText: string): SearchExtractedLead[] {
   const match = rawText.match(/\[[\s\S]*\]/);
-  if (!match) return [];
+  if (!match) throw new Error('The AI search returned no readable job list. Please retry discovery.');
   try {
     const parsed = JSON.parse(match[0]) as SearchExtractedLead[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) throw new Error('Invalid list');
+    return parsed;
   } catch {
-    return [];
+    throw new Error('The AI search returned an invalid job list. Please retry discovery.');
   }
 }
 
@@ -318,6 +319,9 @@ STRICT GROUNDING RULES:
   });
 
   const parsedLeads = extractJsonArrayFromText(grounded.text);
+  if (parsedLeads.length > 0 && grounded.groundingChunks.length === 0) {
+    throw new Error('The AI search returned jobs without source citations. Retry discovery with a search-capable model.');
+  }
   const chunkUrls = grounded.groundingChunks.map((c) => c.uri);
   const validGroundingSet = new Set(chunkUrls.map(canonicalizeJobUrl));
 
@@ -392,7 +396,7 @@ STRICT GROUNDING RULES:
       try {
         const resp = await fetch(safeUrl.toString(), {
           signal: controller.signal,
-          redirect: 'follow',
+          redirect: 'manual',
           headers: {
             'User-Agent': 'ApplyAIN-JobDiscovery/1.0',
             Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
@@ -458,7 +462,7 @@ STRICT GROUNDING RULES:
           additionalSources: [],
           isRepost: preDup.kind === 'repost',
           repostedFromJobId: preDup.kind === 'repost' ? preDup.matchedJob?.id : undefined,
-          employmentType: 'Full-time',
+          employmentType: 'Unspecified',
           postingDate: item.postingDate || undefined,
         }
       : {
@@ -510,7 +514,7 @@ STRICT GROUNDING RULES:
     if (!qualification.eligible || qualification.mandatoryConflicts.length > 0) {
       bucket = 'restriction_conflict';
       restrictionExcludedCount += 1;
-    } else if (qualification.score >= options.minThreshold) {
+    } else if (postingStatus === 'Active' && qualification.score >= options.minThreshold) {
       bucket = 'qualified';
       qualifiedCount += 1;
     } else {
