@@ -10,6 +10,7 @@ import {
   requirePlatformOwner,
 } from './server/middleware/auth.ts';
 import type { AuthenticatedRequest } from './server/middleware/auth.ts';
+import { hasPilotAiAccess, requirePilotAiAccess } from './server/middleware/pilotAiAccess.ts';
 import { aiUsageLimiter, standardApiLimiter } from './server/middleware/rateLimit.ts';
 import {
   ALLOWED_RESUME_MIME_TYPES,
@@ -132,6 +133,7 @@ function createApp() {
     res.json({
       uid: req.authUser!.uid,
       isPlatformOwner: req.authUser!.isPlatformOwner,
+      pilotAiAccess: hasPilotAiAccess(req.authUser),
     });
   });
 
@@ -139,6 +141,7 @@ function createApp() {
   app.post(
     '/api/resume/extract',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     (req, res, next) => {
       if (req.is('multipart/form-data')) {
@@ -186,6 +189,7 @@ function createApp() {
   app.post(
     '/api/resume/upload',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     upload.single('resume'),
     async (req: AuthenticatedRequest, res) => {
@@ -259,7 +263,7 @@ function createApp() {
   });
 
   // Conversational preference proposals only; no database writes or external actions.
-  app.post('/api/advisor/chat', requireAuth, aiUsageLimiter, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/advisor/chat', requireAuth, requirePilotAiAccess, aiUsageLimiter, async (req: AuthenticatedRequest, res) => {
     try {
       const { message, history, preferences, careerContext } = req.body || {};
       if (typeof message !== 'string' || !message.trim() || message.length > 4000 || !preferences || !careerContext) {
@@ -293,6 +297,7 @@ function createApp() {
   app.post(
     '/api/discovery/proactive',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -344,6 +349,7 @@ function createApp() {
   app.post(
     '/api/discovery/scheduled-run',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       const uid = req.authUser!.uid;
@@ -410,6 +416,7 @@ function createApp() {
   app.post(
     '/api/discovery/import-url',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -442,6 +449,7 @@ function createApp() {
   app.post(
     '/api/discovery/parse-text',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -529,6 +537,7 @@ function createApp() {
   app.post(
     '/api/ai/qualify-job',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -554,6 +563,7 @@ function createApp() {
   app.post(
     '/api/ai/classify-email',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -584,6 +594,7 @@ function createApp() {
   app.post(
     '/api/gmail/sync',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -650,6 +661,7 @@ function createApp() {
   app.post(
     '/api/ai/career-insights',
     requireAuth,
+    requirePilotAiAccess,
     aiUsageLimiter,
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -710,6 +722,7 @@ CRITICAL HONESTY RULE:
     '/api/admin/overview',
     requireAuth,
     requirePlatformOwner,
+    requirePilotAiAccess,
     async (_req: AuthenticatedRequest, res) => {
       const models = await discoverSupportedModels(false);
       const firebaseSummary = getFirebaseBackendConfig();
@@ -759,6 +772,7 @@ CRITICAL HONESTY RULE:
     '/api/admin/test-models',
     requireAuth,
     requirePlatformOwner,
+    requirePilotAiAccess,
     async (req: AuthenticatedRequest, res) => {
       const { modelIds } = req.body as { modelIds?: string[] };
       const catalog = await discoverSupportedModels(true);
