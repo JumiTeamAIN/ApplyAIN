@@ -418,6 +418,7 @@ export interface AITelemetrySummary {
 }
 
 export type WorkspaceSection =
+  | 'advisor'
   | 'dashboard'
   | 'profile'
   | 'preferences'

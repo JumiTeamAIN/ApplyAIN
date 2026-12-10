@@ -226,6 +226,10 @@ Include:
       desiredFunctions: preferences.desiredFunctions.value,
       workArrangements: preferences.workArrangements.value,
       location: preferences.geographicLocation.value,
+      relocation: preferences.relocation,
+      compensation: preferences.compensation,
+      educationCompleted: preferences.educationCompleted,
+      responsibilities: preferences.responsibilities,
       industries: preferences.industries.value,
       excludedEmployers: preferences.excludedEmployers.value,
       excludeHints: excludeHints.slice(0, 15),
@@ -302,6 +306,11 @@ CANDIDATE CRITERIA:
 - Work Arrangements: ${options.preferences.workArrangements.value.join(', ') || 'Any'}
 - Location: ${options.preferences.geographicLocation.value.cityRegion || options.profile.location || 'United States / Remote'}
 - Excluded Employers: ${options.preferences.excludedEmployers.value.join(', ') || 'None'}
+- Compensation (annual): ${JSON.stringify(options.preferences.compensation)}
+- Relocation: ${JSON.stringify(options.preferences.relocation)}
+- Education actually completed: ${JSON.stringify(options.preferences.educationCompleted)}
+- Responsibilities preferences: ${JSON.stringify(options.preferences.responsibilities)}
+- Honor the stated classifications. If open to relocation, include eligible locations beyond the current city unless another required geographic constraint prevents it. Prefer employers that explicitly accept equivalent experience when the candidate lacks a required degree. Unknown salary or education requirements need review, not invented facts.
 ${excludeHints.length > 0 ? `- Avoid repeating already-discovered roles: ${excludeHints.join('; ')}` : ''}
 
 STRICT GROUNDING RULES:
