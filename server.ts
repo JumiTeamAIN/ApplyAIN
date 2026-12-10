@@ -751,6 +751,11 @@ CRITICAL HONESTY RULE:
     },
   );
 
+  // Never let unknown API routes fall through to the Vite/SPA HTML response.
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found. Verify the latest ApplyAIN backend is running.' });
+  });
+
   return app;
 }
 
