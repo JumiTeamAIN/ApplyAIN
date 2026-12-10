@@ -53,17 +53,12 @@ export async function saveUserResume(
   const userDir = resolveUserDir(uid);
   await fs.mkdir(userDir, { recursive: true });
 
-  // Replace existing resume files for this user to ensure clean replacement semantics
-  const existingFiles = await fs.readdir(userDir).catch(() => []);
-  await Promise.all(
-    existingFiles.map((file) => fs.rm(path.resolve(userDir, file), { force: true })),
-  );
-
   const ext = mimeType === 'application/pdf' ? '.pdf' : '.docx';
   const storageKey = `${crypto.randomUUID()}${ext}`;
   const targetPath = resolveUserFilePath(uid, storageKey);
 
-  await fs.writeFile(targetPath, buffer);
+  await fs.writeFile(targetPath, buffer, { mode: 0o600, flag: 'wx' });
+  // Keep prior files until explicitly deleted; avoid destroying a valid resume on failed replacement.
 
   const cleanFileName = path
     .basename(originalName || `resume${ext}`)
