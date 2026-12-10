@@ -12,17 +12,33 @@ async function getAuthHeaders(extraHeaders?: Record<string, string>): Promise<Re
   };
 }
 
+async function readApiJson<T>(response: Response): Promise<T> {
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    const html = (response.headers.get('content-type') || '').includes('text/html');
+    throw new Error(html
+      ? 'The hosting gateway returned an HTML page instead of API data. The operation could not be confirmed; check service diagnostics before retrying.'
+      : `The server returned an invalid API response (HTTP ${response.status}).`);
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(`Unexpected API response (HTTP ${response.status}).`);
+  }
+  const record = payload as {error?:unknown};
+  if (!response.ok || record.error) {
+    throw new Error(typeof record.error === 'string' ? record.error : `Request failed with status ${response.status}`);
+  }
+  return payload as T;
+}
+
 export async function apiGetJson<T>(url: string): Promise<T> {
   const headers = await getAuthHeaders();
   const response = await fetch(url, {
     method: 'GET',
     headers,
   });
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || `Request failed with status ${response.status}`);
-  }
-  return payload;
+  return readApiJson<T>(response);
 }
 
 export async function apiPostJson<T>(
@@ -40,20 +56,7 @@ export async function apiPostJson<T>(
     body: JSON.stringify(body),
   });
 
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    throw new Error(`The server returned a non-JSON response (HTTP ${response.status}). Check that the latest backend is running, then retry.`);
-  }
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw new Error(`Unexpected API response (HTTP ${response.status}). Please retry.`);
-  }
-  const record = payload as { error?: unknown };
-  if (!response.ok || record.error) {
-    throw new Error(typeof record.error === 'string' ? record.error : `Request failed with status ${response.status}`);
-  }
-  return payload as T;
+  return readApiJson<T>(response);
 }
 
 export async function apiPutJson<T>(url: string, body: unknown): Promise<T> {
@@ -67,11 +70,7 @@ export async function apiPutJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
 
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || `Update failed with status ${response.status}`);
-  }
-  return payload;
+  return readApiJson<T>(response);
 }
 
 export async function apiExtractResume<T>(input: {
@@ -95,11 +94,7 @@ export async function apiExtractResume<T>(input: {
         base64Data: input.base64Data,
       }),
     });
-    const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
-    if (!response.ok) {
-      throw new Error(payload.error || `Resume analysis failed (${response.status}).`);
-    }
-    return payload;
+    return readApiJson<T>(response);
   }
 
   if (!input.file) {
@@ -115,11 +110,7 @@ export async function apiExtractResume<T>(input: {
     body: formData,
   });
 
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || `Resume analysis failed (${response.status}).`);
-  }
-  return payload;
+  return readApiJson<T>(response);
 }
 
 export async function apiDelete(url: string): Promise<void> {
