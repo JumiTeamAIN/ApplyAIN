@@ -34,6 +34,7 @@ import {
   GMAIL_INTEGRATION_BLUEPRINT,
 } from './server/services/emailIntelligence.ts';
 import {
+  aiErrorResponse,
   discoverSupportedModels,
   getModelCatalog,
   getModelConfig,
@@ -175,11 +176,8 @@ function createApp() {
         const extracted = await parseResumeBuffer(buffer, mimeType);
         res.json({ extracted });
       } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Resume analysis failed. Your stored resume file was preserved safely.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Resume analysis failed. Your stored resume file was preserved safely.');
+        res.status(failure.status).json(failure.body);
       }
     },
   );
@@ -285,8 +283,9 @@ function createApp() {
       });
       if (typeof result?.reply !== 'string' || !Array.isArray(result.changes) || typeof result.suggestSearch !== 'boolean') throw new Error('Invalid advisor response');
       res.json({reply:result.reply.slice(0,8000),changes:result.changes.slice(0,12),suggestSearch:result.suggestSearch});
-    } catch {
-      res.status(503).json({error:'Career Advisor is temporarily unavailable. Your saved preferences have not changed.'});
+    } catch (error) {
+      const failure = aiErrorResponse(error, 'Career Advisor is temporarily unavailable. Your saved preferences have not changed.');
+      res.status(failure.status).json(failure.body);
     }
   });
 
@@ -335,11 +334,8 @@ function createApp() {
 
         res.json(outcome);
       } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'Proactive job discovery could not complete. Existing records were preserved.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Proactive job discovery could not complete. Existing records were preserved.');
+        res.status(failure.status).json(failure.body);
       }
     },
   );
@@ -402,8 +398,8 @@ function createApp() {
 
         res.json({ runs: outcomes });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Scheduled discovery run failed.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Scheduled discovery run failed.');
+        res.status(failure.status).json(failure.body);
       } finally {
         scheduledRunLocks.delete(uid);
       }
@@ -548,9 +544,8 @@ function createApp() {
         const analysis = await evaluateJobQualification(job, profile, preferences);
         res.json({ analysis });
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Qualification evaluation failed.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Qualification evaluation failed.');
+        res.status(failure.status).json(failure.body);
       }
     },
   );
@@ -580,8 +575,8 @@ function createApp() {
         });
         res.json({ result });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Email classification failed.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Email classification failed.');
+        res.status(failure.status).json(failure.body);
       }
     },
   );
@@ -704,9 +699,8 @@ CRITICAL HONESTY RULE:
 
         res.json(insights);
       } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to generate insights.';
-        res.status(503).json({ error: message });
+        const failure = aiErrorResponse(error, 'Failed to generate insights.');
+        res.status(failure.status).json(failure.body);
       }
     },
   );
