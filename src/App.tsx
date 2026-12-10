@@ -9,6 +9,7 @@ import {
 import { AnalyticsView } from './components/AnalyticsView';
 import { ApplicationTrackerView } from './components/ApplicationTrackerView';
 import { CandidateProfileView } from './components/CandidateProfileView';
+import { CareerAdvisorView } from './components/CareerAdvisorView';
 import { DashboardView } from './components/DashboardView';
 import { EmailIntelligenceView } from './components/EmailIntelligenceView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -872,6 +873,17 @@ function AppWorkspace() {
               isDemoMode={isDemoMode}
               isSignedIn={Boolean(user)}
               onSaveProfile={handleSaveProfile}
+            />
+          )}
+          {activeSection === 'advisor' && (
+            <CareerAdvisorView
+              key={isDemoMode ? 'demo' : user?.uid || 'guest'}
+              profile={effectiveProfile}
+              preferences={effectivePreferences}
+              isDemoMode={isDemoMode}
+              isSignedIn={Boolean(user)}
+              onSave={handleSavePreferences}
+              onDiscover={() => setActiveSection('discovery')}
             />
           )}
           {activeSection === 'preferences' && (
