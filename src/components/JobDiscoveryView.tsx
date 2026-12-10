@@ -76,6 +76,22 @@ interface ProactiveDiscoveryResponse {
   modelUsed: string;
 }
 
+function assertDiscoveryOutcome(value: unknown): asserts value is ProactiveDiscoveryResponse {
+  const v = value as Partial<ProactiveDiscoveryResponse> | null;
+  const counters = ['discoveredCount', 'qualifiedCount', 'reviewRequiredCount', 'duplicateExcludedCount', 'restrictionExcludedCount', 'expiredCount', 'sourceFailureCount'] as const;
+  if (!v || !Array.isArray(v.leads) || !Array.isArray(v.consolidatedDuplicates) ||
+      !Array.isArray(v.queriesExecuted) || !Array.isArray(v.sourcesUsed) ||
+      typeof v.modelUsed !== 'string' ||
+      !counters.every(key => typeof v[key] === 'number' && Number.isFinite(v[key])) ||
+      !v.leads.every(lead => lead && typeof lead.job?.applicationUrl === 'string' &&
+        typeof lead.job.title === 'string' && typeof lead.job.employer === 'string' &&
+        typeof lead.qualification?.eligible === 'boolean' &&
+        Array.isArray(lead.qualification.mandatoryConflicts) &&
+        ['qualified', 'review_required', 'restriction_conflict'].includes(lead.bucket))) {
+    throw new Error('Job discovery returned an incomplete response. Verify the latest backend is running and retry. Existing leads have not been replaced.');
+  }
+}
+
 interface JobDiscoveryViewProps {
   profile: CandidateProfile;
   preferences: CareerPreferencesMap;
@@ -202,6 +218,7 @@ export const JobDiscoveryView: React.FC<JobDiscoveryViewProps> = ({
         isFindMore,
       });
 
+      assertDiscoveryOutcome(outcome);
       setAiStageText('Consolidating duplicates and saving discovered opportunities...');
 
       if (outcome.consolidatedDuplicates && outcome.consolidatedDuplicates.length > 0) {
@@ -349,7 +366,9 @@ export const JobDiscoveryView: React.FC<JobDiscoveryViewProps> = ({
 
       let totalSaved = 0;
       let totalQualified = 0;
-      for (const item of res.runs || []) {
+      if (!Array.isArray(res.runs)) throw new Error('Scheduled discovery returned an incomplete response. Please retry.');
+      for (const item of res.runs) assertDiscoveryOutcome(item?.outcome);
+      for (const item of res.runs) {
         if (item.outcome.consolidatedDuplicates?.length > 0) {
           await onConsolidateDuplicates(item.outcome.consolidatedDuplicates);
         }

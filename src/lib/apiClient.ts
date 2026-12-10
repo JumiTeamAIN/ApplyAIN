@@ -40,11 +40,20 @@ export async function apiPostJson<T>(
     body: JSON.stringify(body),
   });
 
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || `Request failed with status ${response.status}`);
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error(`The server returned a non-JSON response (HTTP ${response.status}). Check that the latest backend is running, then retry.`);
   }
-  return payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(`Unexpected API response (HTTP ${response.status}). Please retry.`);
+  }
+  const record = payload as { error?: unknown };
+  if (!response.ok || record.error) {
+    throw new Error(typeof record.error === 'string' ? record.error : `Request failed with status ${response.status}`);
+  }
+  return payload as T;
 }
 
 export async function apiPutJson<T>(url: string, body: unknown): Promise<T> {
