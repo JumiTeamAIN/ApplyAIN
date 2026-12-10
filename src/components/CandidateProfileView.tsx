@@ -4,6 +4,7 @@ import {
   apiDelete,
   apiDownloadResume,
   apiUploadResume,
+  apiPostJson,
 } from '../lib/apiClient';
 import type { CandidateProfile, ResumeVersionItem } from '../types/applyain';
 
@@ -39,66 +40,81 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
     setDraft(profile);
   }, [profile]);
 
-  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const extractStoredResume = async (base: CandidateProfile) => {
+    const { extracted } = await apiPostJson<{ extracted: Partial<CandidateProfile> }>(
+      '/api/resume/extract', { storageKey: base.resumeStorageKey },
+    );
+    const updated: CandidateProfile = {
+      ...base,
+      fullName: extracted.fullName ?? base.fullName,
+      headline: extracted.headline ?? base.headline,
+      location: extracted.location ?? base.location,
+      summary: extracted.summary ?? base.summary,
+      employmentHistory: extracted.employmentHistory ?? base.employmentHistory,
+      education: extracted.education ?? base.education,
+      certifications: extracted.certifications ?? base.certifications,
+      technicalSkills: extracted.technicalSkills ?? base.technicalSkills,
+      transferableSkills: extracted.transferableSkills ?? base.transferableSkills,
+      leadershipExperience: extracted.leadershipExperience ?? base.leadershipExperience,
+      accomplishments: extracted.accomplishments ?? base.accomplishments,
+      projects: extracted.projects ?? base.projects,
+      verificationStatus: 'unverified',
+      verifiedAt: '',
+    };
+    await onSaveProfile(updated, 'Extracted stored resume. Awaiting user verification.');
+    setDraft(updated);
+    setStatusMessage('Resume analyzed. Review the extracted information before verifying your profile.');
+  };
 
-    if (isDemoMode || !isSignedIn) {
-      setErrorMessage('Switch to Live Workspace and sign in with Google to upload and parse a resume.');
-      return;
-    }
-
+  const handleRetryExtraction = async () => {
+    if (isDemoMode || !isSignedIn || !draft.resumeStorageKey || uploading || saving) return;
     setUploading(true);
     setErrorMessage('');
     setStatusMessage('');
-
     try {
-      const result = await apiUploadResume<{
-        storage: {
-          storageKey: string;
-          fileName: string;
-          mimeType: string;
-          uploadedAt: string;
-        };
-        extracted: Partial<CandidateProfile>;
-      }>(file);
+      await extractStoredResume(draft);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Resume analysis failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
 
+  const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || uploading || saving) return;
+    if (isDemoMode || !isSignedIn) {
+      setErrorMessage('Switch to Live Workspace and sign in to upload a resume.');
+      return;
+    }
+    setUploading(true);
+    setErrorMessage('');
+    setStatusMessage('');
+    try {
+      const { storage } = await apiUploadResume<{
+        storage: { storageKey: string; fileName: string; mimeType: string; uploadedAt: string };
+      }>(file);
       const updated: CandidateProfile = {
         ...draft,
-        fullName: result.extracted.fullName ?? draft.fullName,
-        headline: result.extracted.headline ?? draft.headline,
-        location: result.extracted.location ?? draft.location,
-        summary: result.extracted.summary ?? draft.summary,
-        employmentHistory: result.extracted.employmentHistory ?? draft.employmentHistory,
-        education: result.extracted.education ?? draft.education,
-        certifications: result.extracted.certifications ?? draft.certifications,
-        technicalSkills: result.extracted.technicalSkills ?? draft.technicalSkills,
-        transferableSkills: result.extracted.transferableSkills ?? draft.transferableSkills,
-        leadershipExperience:
-          result.extracted.leadershipExperience ?? draft.leadershipExperience,
-        accomplishments: result.extracted.accomplishments ?? draft.accomplishments,
-        projects: result.extracted.projects ?? draft.projects,
-        resumeFileName: result.storage.fileName,
-        resumeMimeType: result.storage.mimeType,
-        resumeStorageKey: result.storage.storageKey,
-        resumeUploadedAt: result.storage.uploadedAt,
+        resumeFileName: storage.fileName,
+        resumeMimeType: storage.mimeType,
+        resumeStorageKey: storage.storageKey,
+        resumeUploadedAt: storage.uploadedAt,
         verificationStatus: 'unverified',
         verifiedAt: '',
       };
-
+      await onSaveProfile(updated, 'Uploaded resume; analysis pending.');
       setDraft(updated);
-      await onSaveProfile(
-        updated,
-        `Uploaded and extracted resume "${result.storage.fileName}". Awaiting user verification.`,
-      );
-      setStatusMessage(
-        'Resume extracted by Gemini. Review every section below and click "Confirm & Verify Profile" to confirm accuracy.',
-      );
+      setStatusMessage('Resume uploaded. Analyzing document...');
+      try {
+        await extractStoredResume(updated);
+      } catch (error) {
+        setStatusMessage('Resume uploaded. You can retry analysis without reuploading if the stored file is available.');
+        setErrorMessage(error instanceof Error ? error.message : 'Resume analysis failed.');
+      }
     } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : 'Resume upload and extraction failed.',
-      );
+      setErrorMessage(error instanceof Error ? error.message : 'Resume upload failed.');
     } finally {
       setUploading(false);
     }
@@ -262,6 +278,13 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
             </div>
             {!isDemoMode && isSignedIn && draft.resumeStorageKey && (
               <div className="flex items-center gap-3">
+                <button type="button" disabled={uploading || saving}
+                  onClick={() => {
+                    if (window.confirm('Reanalyzing may replace your existing profile fields. Continue?')) void handleRetryExtraction();
+                  }}
+                  className="text-blue-600 font-medium disabled:opacity-50">
+                  {uploading ? 'Analyzing…' : 'Retry AI analysis'}
+                </button>
                 <button
                   type="button"
                   onClick={() =>
