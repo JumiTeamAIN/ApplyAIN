@@ -292,6 +292,33 @@ export function toFriendlyAiError(status?: number): string {
   return 'AI analysis could not complete right now. Existing data was preserved — please retry or edit manually.';
 }
 
+export class AiExecutionError extends Error {
+  constructor(public readonly upstreamStatus: number | undefined, public readonly quotaExhausted = false) {
+    super(quotaExhausted
+      ? 'AI analysis quota is exhausted. Check the Google API project billing and quota before retrying.'
+      : toFriendlyAiError(upstreamStatus));
+    this.name = 'AiExecutionError';
+  }
+}
+
+// The AI Studio proxy intercepts 403, 502, 503 and 504. Preserve quota
+// failures as 429 and use JSON HTTP 500 for other upstream AI failures.
+export function aiErrorResponse(error: unknown, fallback = 'AI operation failed. Please retry later.') {
+  if (error instanceof AiExecutionError) {
+    return {
+      status: error.upstreamStatus === 429 ? 429 : 500,
+      body: {
+        error: error.message,
+        code: error.quotaExhausted ? 'AI_QUOTA_EXHAUSTED' :
+          error.upstreamStatus === 429 ? 'AI_RATE_LIMITED' :
+          error.upstreamStatus === 401 || error.upstreamStatus === 403 ? 'AI_CONFIGURATION_ERROR' : 'AI_UNAVAILABLE',
+        ...(error.upstreamStatus !== undefined ? { upstreamStatus: error.upstreamStatus } : {}),
+      },
+    };
+  }
+  return { status: 500, body: { error: fallback, code: 'AI_OPERATION_FAILED' } };
+}
+
 export async function executeWithModelFallback<T>(options: {
   taskType: AITaskType;
   requiredCapabilities?: RequiredModelCapability[];
@@ -358,9 +385,13 @@ export async function executeWithModelFallback<T>(options: {
           estimatedCostUsd: 0,
         });
 
+        // Explicit project quota exhaustion is not a transient model failure.
+        if (status === 429 && /exceeded your current quota|check your plan and billing|quota.*(?:limit|exhausted)/i.test(rawMsg)) {
+          throw new AiExecutionError(429, true);
+        }
         const retryable = isRetryableStatus(status, rawMsg);
         if (!retryable) {
-          throw new Error(toFriendlyAiError(status));
+          throw new AiExecutionError(status);
         }
 
         if (attempt < maxRetriesPerModel) {
@@ -370,7 +401,7 @@ export async function executeWithModelFallback<T>(options: {
     }
   }
 
-  throw new Error(toFriendlyAiError(lastStatus ?? 503));
+  throw new AiExecutionError(lastStatus ?? 503);
 }
 
 export async function testModelAvailability(modelId: string): Promise<{
