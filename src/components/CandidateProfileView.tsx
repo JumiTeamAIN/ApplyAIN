@@ -1,13 +1,25 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Download, Plus, Trash2, Upload } from 'lucide-react';
 import {
-  apiDelete,
-  apiDownloadResume,
-  apiUploadResume,
-} from '../lib/apiClient';
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileText,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { apiDelete, apiDownloadResume, apiExtractResume } from '../lib/apiClient';
+import {
+  deletePersistedResume,
+  downloadPersistedResume,
+  loadPersistedResumeBase64,
+  persistResumeDocument,
+} from '../lib/resumeCloudStorage';
 import type { CandidateProfile, ResumeVersionItem } from '../types/applyain';
 
 interface CandidateProfileViewProps {
+  uid: string | null;
   profile: CandidateProfile;
   isDemoMode: boolean;
   isSignedIn: boolean;
@@ -21,7 +33,15 @@ function splitCommaOrLines(raw: string): string[] {
     .filter(Boolean);
 }
 
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
+  uid,
   profile,
   isDemoMode,
   isSignedIn,
@@ -29,6 +49,7 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
 }) => {
   const [draft, setDraft] = useState<CandidateProfile>(profile);
   const [uploading, setUploading] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -39,13 +60,122 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
     setDraft(profile);
   }, [profile]);
 
+  const runExtractionWithPersistedFallback = async (
+    currentProfile: CandidateProfile,
+    file?: File,
+    base64Override?: string,
+  ) => {
+    setAnalyzing(true);
+    setErrorMessage('');
+
+    try {
+      let base64Data = base64Override;
+      let mimeType = currentProfile.resumeMimeType;
+      let fileName = currentProfile.resumeFileName;
+
+      if (!file && !base64Data) {
+        if (!uid || !currentProfile.resumeStorageKey) {
+          throw new Error('No stored resume file is available to analyze. Please upload a PDF or DOCX resume.');
+        }
+        const loaded = await loadPersistedResumeBase64(
+          uid,
+          currentProfile.resumeStorageKey,
+          currentProfile.resumeStorageProvider,
+        );
+        base64Data = loaded.base64Data;
+        mimeType = mimeType || loaded.mimeType;
+        fileName = fileName || loaded.fileName;
+      }
+
+      const result = await apiExtractResume<{
+        extracted: Partial<CandidateProfile>;
+      }>({
+        file,
+        fileName,
+        mimeType,
+        base64Data,
+      });
+
+      const populated: CandidateProfile = {
+        ...currentProfile,
+        fullName: result.extracted.fullName || currentProfile.fullName,
+        headline: result.extracted.headline || currentProfile.headline,
+        location: result.extracted.location || currentProfile.location,
+        summary: result.extracted.summary || currentProfile.summary,
+        employmentHistory:
+          result.extracted.employmentHistory && result.extracted.employmentHistory.length > 0
+            ? result.extracted.employmentHistory
+            : currentProfile.employmentHistory,
+        education:
+          result.extracted.education && result.extracted.education.length > 0
+            ? result.extracted.education
+            : currentProfile.education,
+        certifications:
+          result.extracted.certifications && result.extracted.certifications.length > 0
+            ? result.extracted.certifications
+            : currentProfile.certifications,
+        technicalSkills:
+          result.extracted.technicalSkills && result.extracted.technicalSkills.length > 0
+            ? result.extracted.technicalSkills
+            : currentProfile.technicalSkills,
+        transferableSkills:
+          result.extracted.transferableSkills && result.extracted.transferableSkills.length > 0
+            ? result.extracted.transferableSkills
+            : currentProfile.transferableSkills,
+        leadershipExperience:
+          result.extracted.leadershipExperience && result.extracted.leadershipExperience.length > 0
+            ? result.extracted.leadershipExperience
+            : currentProfile.leadershipExperience,
+        accomplishments:
+          result.extracted.accomplishments && result.extracted.accomplishments.length > 0
+            ? result.extracted.accomplishments
+            : currentProfile.accomplishments,
+        projects:
+          result.extracted.projects && result.extracted.projects.length > 0
+            ? result.extracted.projects
+            : currentProfile.projects,
+        extractionStatus: 'completed',
+        extractionError: '',
+        verificationStatus: 'unverified',
+        verifiedAt: '',
+      };
+
+      setDraft(populated);
+      await onSaveProfile(
+        populated,
+        `AI extracted profile details from "${currentProfile.resumeFileName}". Awaiting user verification.`,
+      );
+      setStatusMessage(
+        'Resume analysis complete. Review every section below and click "Confirm & Verify Profile" to confirm accuracy.',
+      );
+    } catch (error) {
+      const friendly =
+        error instanceof Error
+          ? error.message
+          : 'AI extraction could not complete right now. Your uploaded resume and profile were preserved.';
+      const failedState: CandidateProfile = {
+        ...currentProfile,
+        extractionStatus: 'failed',
+        extractionError: friendly.slice(0, 500),
+      };
+      setDraft(failedState);
+      await onSaveProfile(
+        failedState,
+        `Resume saved, but AI extraction paused: ${friendly.slice(0, 120)}`,
+      ).catch(() => {});
+      setErrorMessage(friendly);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    if (isDemoMode || !isSignedIn) {
-      setErrorMessage('Switch to Live Workspace and sign in with Google to upload and parse a resume.');
+    if (isDemoMode || !isSignedIn || !uid) {
+      setErrorMessage('Switch to Live Workspace and sign in with Google to upload a resume.');
       return;
     }
 
@@ -54,72 +184,105 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
     setStatusMessage('');
 
     try {
-      const result = await apiUploadResume<{
-        storage: {
-          storageKey: string;
-          fileName: string;
-          mimeType: string;
-          uploadedAt: string;
-        };
-        extracted: Partial<CandidateProfile>;
-      }>(file);
+      // Step 1-3: Validate file type/content/size and persist file BEFORE AI extraction
+      const stored = await persistResumeDocument(uid, file, {
+        storageKey: draft.resumeStorageKey,
+        storageProvider: draft.resumeStorageProvider,
+      });
 
-      const updated: CandidateProfile = {
+      // Step 4: Save stored resume metadata to candidate profile immediately
+      const savedMetaProfile: CandidateProfile = {
         ...draft,
-        fullName: result.extracted.fullName ?? draft.fullName,
-        headline: result.extracted.headline ?? draft.headline,
-        location: result.extracted.location ?? draft.location,
-        summary: result.extracted.summary ?? draft.summary,
-        employmentHistory: result.extracted.employmentHistory ?? draft.employmentHistory,
-        education: result.extracted.education ?? draft.education,
-        certifications: result.extracted.certifications ?? draft.certifications,
-        technicalSkills: result.extracted.technicalSkills ?? draft.technicalSkills,
-        transferableSkills: result.extracted.transferableSkills ?? draft.transferableSkills,
-        leadershipExperience:
-          result.extracted.leadershipExperience ?? draft.leadershipExperience,
-        accomplishments: result.extracted.accomplishments ?? draft.accomplishments,
-        projects: result.extracted.projects ?? draft.projects,
-        resumeFileName: result.storage.fileName,
-        resumeMimeType: result.storage.mimeType,
-        resumeStorageKey: result.storage.storageKey,
-        resumeUploadedAt: result.storage.uploadedAt,
+        resumeFileName: stored.fileName,
+        resumeMimeType: stored.mimeType,
+        resumeStorageKey: stored.storageKey,
+        resumeStorageProvider: stored.storageProvider,
+        resumeSizeBytes: stored.sizeBytes,
+        resumeUploadedAt: stored.uploadedAt,
+        extractionStatus: 'extracting',
+        extractionError: '',
         verificationStatus: 'unverified',
         verifiedAt: '',
       };
 
-      setDraft(updated);
+      setDraft(savedMetaProfile);
       await onSaveProfile(
-        updated,
-        `Uploaded and extracted resume "${result.storage.fileName}". Awaiting user verification.`,
+        savedMetaProfile,
+        `Saved resume file "${stored.fileName}" to private cloud storage.`,
       );
       setStatusMessage(
-        'Resume extracted by Gemini. Review every section below and click "Confirm & Verify Profile" to confirm accuracy.',
+        `Saved "${stored.fileName}" securely. Running AI profile extraction as a separate step...`,
       );
+      setUploading(false);
+
+      // Step 5-7: Run AI extraction separately; preserves file & existing profile if AI fails
+      await runExtractionWithPersistedFallback(savedMetaProfile, file, stored.base64Data);
     } catch (error) {
       setErrorMessage(
-        error instanceof Error ? error.message : 'Resume upload and extraction failed.',
+        error instanceof Error ? error.message : 'Could not validate or store the selected resume.',
       );
-    } finally {
       setUploading(false);
     }
   };
 
+  const handleRetryAnalysis = async () => {
+    if (isDemoMode || !isSignedIn || !uid || !draft.resumeStorageKey) return;
+    setStatusMessage('Retrying AI analysis using your saved resume document...');
+    await runExtractionWithPersistedFallback(draft);
+  };
+
+  const handleDownloadResume = async () => {
+    if (isDemoMode || !isSignedIn || !uid || !draft.resumeStorageKey) return;
+    setErrorMessage('');
+    try {
+      if (
+        draft.resumeStorageProvider === 'firebase_storage' ||
+        draft.resumeStorageProvider === 'firestore_blob'
+      ) {
+        await downloadPersistedResume(
+          uid,
+          draft.resumeStorageKey,
+          draft.resumeFileName,
+          draft.resumeMimeType,
+          draft.resumeStorageProvider,
+        );
+      } else {
+        await apiDownloadResume(draft.resumeStorageKey, draft.resumeFileName);
+      }
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Could not download stored resume file.',
+      );
+    }
+  };
+
   const handleDeleteResumeFile = async () => {
-    if (isDemoMode || !isSignedIn || !draft.resumeStorageKey) return;
+    if (isDemoMode || !isSignedIn || !uid || !draft.resumeStorageKey) return;
     setSaving(true);
     setErrorMessage('');
     try {
-      await apiDelete(`/api/resume/${encodeURIComponent(draft.resumeStorageKey)}`);
+      if (
+        draft.resumeStorageProvider === 'firebase_storage' ||
+        draft.resumeStorageProvider === 'firestore_blob'
+      ) {
+        await deletePersistedResume(uid, draft.resumeStorageKey, draft.resumeStorageProvider);
+      } else {
+        await apiDelete(`/api/resume/${encodeURIComponent(draft.resumeStorageKey)}`);
+      }
       const updated: CandidateProfile = {
         ...draft,
         resumeFileName: '',
         resumeMimeType: '',
         resumeStorageKey: '',
+        resumeStorageProvider: 'none',
+        resumeSizeBytes: 0,
         resumeUploadedAt: '',
+        extractionStatus: 'idle',
+        extractionError: '',
       };
       setDraft(updated);
       await onSaveProfile(updated, 'Deleted stored resume file from private storage.');
-      setStatusMessage('Stored resume file deleted.');
+      setStatusMessage('Stored resume file deleted. Your profile entries were kept intact.');
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : 'Failed to delete stored resume.',
@@ -143,13 +306,13 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
       await onSaveProfile(
         updated,
         verify
-          ? 'Candidate confirmed and verified extracted resume profile.'
+          ? 'Candidate confirmed and verified resume profile.'
           : 'Saved candidate profile edits.',
       );
       setStatusMessage(
         verify
           ? 'Profile confirmed and marked Verified for AI qualification matching.'
-          : 'Profile draft saved.',
+          : 'Profile edits saved.',
       );
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Could not save profile.');
@@ -174,6 +337,13 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
     setNewVersionFocus('');
   };
 
+  const storageBackendLabel =
+    draft.resumeStorageProvider === 'firebase_storage'
+      ? 'Firebase Cloud Storage'
+      : draft.resumeStorageProvider === 'firestore_blob'
+        ? 'Cloud Firestore Encrypted Document Vault'
+        : 'Legacy Server Storage';
+
   return (
     <div className="space-y-6">
       {/* Header & Verification Status */}
@@ -183,22 +353,30 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
             Candidate Profile
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            Upload a PDF or DOCX resume for factual extraction, then review and verify every credential before matching.
+            Resumes are stored privately before AI extraction runs. Review every extracted credential and edit manually before verifying.
           </p>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
           <span
             className={`text-xs font-semibold ${
-              draft.verificationStatus === 'verified'
-                ? 'text-emerald-700'
-                : 'text-amber-700'
+              draft.verificationStatus === 'verified' ? 'text-emerald-700' : 'text-amber-700'
             }`}
           >
             {draft.verificationStatus === 'verified'
               ? `Verified${draft.verifiedAt ? ` · ${draft.verifiedAt.slice(0, 10)}` : ''}`
               : 'Needs Verification'}
           </span>
+          {!isDemoMode && isSignedIn && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleVerifyAndSave(false)}
+              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              Save Draft
+            </button>
+          )}
           <button
             type="button"
             disabled={saving || isDemoMode || !isSignedIn}
@@ -217,31 +395,58 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
         </div>
       )}
       {errorMessage && (
-        <div className="text-sm text-red-900 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
-          {errorMessage}
+        <div className="text-sm text-red-900 bg-red-50 border border-red-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-medium">{errorMessage}</div>
+              {draft.resumeStorageKey && (
+                <div className="text-xs text-red-700 mt-0.5">
+                  Your uploaded resume &ldquo;{draft.resumeFileName}&rdquo; and existing profile fields are safely saved. No re-upload needed.
+                </div>
+              )}
+            </div>
+          </div>
+          {!isDemoMode && isSignedIn && draft.resumeStorageKey && (
+            <button
+              type="button"
+              disabled={analyzing}
+              onClick={() => void handleRetryAnalysis()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${analyzing ? 'animate-spin' : ''}`} />
+              <span>{analyzing ? 'Retrying...' : 'Retry AI Analysis'}</span>
+            </button>
+          )}
         </div>
       )}
 
-      {/* Resume Upload & Private Storage Card */}
+      {/* Resume Upload & Decoupled Cloud Storage Card */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900">
-              Resume Document (PDF / DOCX)
+              Resume Document (PDF / DOCX · Max 8 MB)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Stored privately per user account. Uploading a new resume replaces the previous stored file.
+              Validates magic-byte file integrity, saves privately to your account first, and extracts credentials in a separate step.
             </p>
           </div>
 
           <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer transition-colors whitespace-nowrap shrink-0">
             <Upload className="w-4 h-4" />
-            <span>{uploading ? 'Extracting with Gemini...' : 'Upload PDF or DOCX'}</span>
+            <span>
+              {uploading
+                ? 'Saving Document...'
+                : analyzing
+                  ? 'Analyzing Resume...'
+                  : 'Upload PDF or DOCX'}
+            </span>
             <input
               type="file"
               accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={(e) => void handleResumeUpload(e)}
-              disabled={uploading || isDemoMode || !isSignedIn}
+              disabled={uploading || analyzing || isDemoMode || !isSignedIn}
               className="hidden"
             />
           </label>
@@ -249,24 +454,48 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
 
         {draft.resumeFileName ? (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 text-xs">
-            <div className="text-slate-700">
-              <span className="font-semibold text-slate-900">{draft.resumeFileName}</span>
-              {draft.resumeUploadedAt && (
-                <>
-                  <span className="mx-2 text-slate-300">·</span>
-                  <span className="font-mono tabular-nums text-slate-500">
-                    Uploaded {draft.resumeUploadedAt.slice(0, 10)}
-                  </span>
-                </>
-              )}
+            <div className="flex items-center gap-2 text-slate-700">
+              <FileText className="w-4 h-4 text-slate-400 shrink-0" />
+              <div>
+                <span className="font-semibold text-slate-900">{draft.resumeFileName}</span>
+                {draft.resumeSizeBytes ? (
+                  <>
+                    <span className="mx-1.5 text-slate-300">·</span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {formatFileSize(draft.resumeSizeBytes)}
+                    </span>
+                  </>
+                ) : null}
+                {draft.resumeUploadedAt && (
+                  <>
+                    <span className="mx-1.5 text-slate-300">·</span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      Saved {draft.resumeUploadedAt.slice(0, 10)} ({storageBackendLabel})
+                    </span>
+                  </>
+                )}
+                {draft.extractionStatus === 'failed' && (
+                  <div className="text-amber-700 font-medium mt-0.5">
+                    AI extraction paused — document preserved. Retry AI analysis or edit fields manually below.
+                  </div>
+                )}
+              </div>
             </div>
+
             {!isDemoMode && isSignedIn && draft.resumeStorageKey && (
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={() =>
-                    void apiDownloadResume(draft.resumeStorageKey, draft.resumeFileName)
-                  }
+                  disabled={analyzing}
+                  onClick={() => void handleRetryAnalysis()}
+                  className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-900 font-medium disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${analyzing ? 'animate-spin' : ''}`} />
+                  <span>{analyzing ? 'Analyzing...' : 'Retry AI Analysis'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadResume()}
                   className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700 font-medium"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -274,6 +503,7 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => void handleDeleteResumeFile()}
                   className="inline-flex items-center gap-1 text-red-600 hover:text-red-700 font-medium"
                 >
@@ -285,16 +515,14 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
           </div>
         ) : (
           <div className="text-xs text-slate-500 pt-2 border-t border-slate-200">
-            No resume uploaded yet. Upload a PDF or DOCX to extract your experience without fabricating credentials.
+            No resume uploaded yet. Upload a PDF or DOCX to extract your experience without fabricating credentials, or fill in your profile manually below.
           </div>
         )}
       </section>
 
       {/* Core Identity & Summary */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <h3 className="font-display text-base font-semibold text-slate-900">
-          Core Summary
-        </h3>
+        <h3 className="font-display text-base font-semibold text-slate-900">Core Summary</h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <label className="block text-xs font-medium text-slate-700">
             Full Name
@@ -371,7 +599,7 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
             />
           </label>
           <label className="block text-xs font-medium text-slate-700">
-            Certifications (one per line or comma separated)
+            Certifications (one per line)
             <textarea
               rows={3}
               disabled={isDemoMode}
@@ -445,7 +673,7 @@ export const CandidateProfileView: React.FC<CandidateProfileViewProps> = ({
                       ...prev.employmentHistory,
                       {
                         id: `emp_${crypto.randomUUID().slice(0, 8)}`,
-                        company: 'New Employer',
+                        company: 'Employer Name',
                         title: 'Role Title',
                         startDate: '',
                         endDate: '',

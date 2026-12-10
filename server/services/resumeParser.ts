@@ -141,14 +141,48 @@ CRITICAL INTEGRITY RULES:
 3. Distinguish technical skills (tools, languages, frameworks, platforms) from transferable skills (stakeholder communication, cross-functional alignment, mentoring, strategic planning).
 4. Extract leadership experience and notable accomplishments only when explicitly supported by resume statements.`;
 
+export function validateResumeBufferContent(buffer: Buffer, mimeType: string): void {
+  if (!buffer || buffer.byteLength < 64) {
+    throw new Error('The uploaded resume file appears empty or corrupted.');
+  }
+  if (buffer.byteLength > 8 * 1024 * 1024) {
+    throw new Error('Resume file exceeds the 8 MB size limit.');
+  }
+
+  if (mimeType === 'application/pdf') {
+    const header = buffer.subarray(0, 5).toString('ascii');
+    if (header !== '%PDF-') {
+      throw new Error('File content does not match a valid PDF document.');
+    }
+  } else if (
+    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    // DOCX files are ZIP archives beginning with PK\x03\x04
+    const isZip =
+      buffer[0] === 0x50 &&
+      buffer[1] === 0x4b &&
+      (buffer[2] === 0x03 || buffer[2] === 0x05) &&
+      (buffer[3] === 0x04 || buffer[3] === 0x06);
+    if (!isZip) {
+      throw new Error('File content does not match a valid DOCX document.');
+    }
+  } else {
+    throw new Error('Only PDF and DOCX resume files are supported.');
+  }
+}
+
 export async function parseResumeBuffer(
   buffer: Buffer,
   mimeType: string,
 ): Promise<ExtractedResumeData> {
+  validateResumeBufferContent(buffer, mimeType);
+
   let raw: RawExtractedResume;
 
   if (mimeType === 'application/pdf') {
     raw = await generateStructuredJson<RawExtractedResume>({
+      taskType: 'resume_extraction',
+      requiredCapabilities: ['pdf'],
       systemInstruction: RESUME_SYSTEM_INSTRUCTION,
       contents: {
         parts: [
@@ -164,25 +198,22 @@ export async function parseResumeBuffer(
         ],
       },
       responseSchema: RESUME_RESPONSE_SCHEMA,
-      thinkingLevel: ThinkingLevel.MEDIUM,
+      thinkingLevel: ThinkingLevel.LOW,
     });
-  } else if (
-    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-  ) {
+  } else {
     const docxResult = await mammoth.extractRawText({ buffer });
     const extractedText = docxResult.value?.trim() || '';
-    if (!extractedText) {
+    if (!extractedText || extractedText.length < 30) {
       throw new Error('Could not extract readable text from the uploaded DOCX file.');
     }
 
     raw = await generateStructuredJson<RawExtractedResume>({
+      taskType: 'resume_extraction',
       systemInstruction: RESUME_SYSTEM_INSTRUCTION,
       contents: `Extract all candidate profile details strictly from the following DOCX resume text:\n\n${wrapUntrustedBlock('resume_text', extractedText, 35000)}`,
       responseSchema: RESUME_RESPONSE_SCHEMA,
-      thinkingLevel: ThinkingLevel.MEDIUM,
+      thinkingLevel: ThinkingLevel.LOW,
     });
-  } else {
-    throw new Error('Unsupported resume format. Upload a PDF or DOCX file.');
   }
 
   return {

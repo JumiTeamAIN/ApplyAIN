@@ -1,4 +1,5 @@
 import React from 'react';
+import { sanitizeFirestoreErrorForUser } from '../lib/firebase';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -17,33 +18,21 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      errorMessage: error.message || 'An unexpected application error occurred.',
+      errorMessage: sanitizeFirestoreErrorForUser(error),
     };
   }
 
   render() {
     if (this.state.hasError) {
-      let readable = this.state.errorMessage;
-      try {
-        const parsed = JSON.parse(this.state.errorMessage) as {
-          error?: string;
-          operationType?: string;
-          path?: string;
-        };
-        if (parsed.error) {
-          readable = `${parsed.error} (${parsed.operationType || 'operation'} on ${parsed.path || 'record'})`;
-        }
-      } catch {
-        // Keep raw message if not JSON
-      }
-
       return (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <h1 className="text-lg font-semibold text-slate-900">
               Unable to complete workspace operation
             </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">{readable}</p>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              {this.state.errorMessage}
+            </p>
             <button
               type="button"
               onClick={() => window.location.reload()}

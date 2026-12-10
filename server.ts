@@ -1,10 +1,16 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { requireAuth } from './server/middleware/auth.ts';
+import {
+  getFirebaseBackendConfig,
+  requireAuth,
+  requirePlatformOwner,
+} from './server/middleware/auth.ts';
 import type { AuthenticatedRequest } from './server/middleware/auth.ts';
+import { aiUsageLimiter, standardApiLimiter } from './server/middleware/rateLimit.ts';
 import {
   ALLOWED_RESUME_MIME_TYPES,
   deleteAllUserStorage,
@@ -20,13 +26,24 @@ import {
   parseJobContentWithGemini,
   verifyJobUrlStatus,
 } from './server/services/jobDiscovery.ts';
+import { runProactiveJobDiscovery } from './server/services/proactiveDiscovery.ts';
 import { evaluateJobQualification } from './server/services/qualificationEngine.ts';
 import {
   classifyAndMatchEmail,
+  fetchGmailRecruitmentMessages,
   GMAIL_INTEGRATION_BLUEPRINT,
 } from './server/services/emailIntelligence.ts';
+import {
+  discoverSupportedModels,
+  getModelCatalog,
+  getModelConfig,
+  getTelemetrySummary,
+  testModelAvailability,
+  updateModelConfig,
+} from './server/services/modelManager.ts';
 import { generateStructuredJson, ThinkingLevel, Type } from './server/services/geminiClient.ts';
 import type {
+  AIModelConfig,
   CandidateProfile,
   CareerPreferencesMap,
   JobRecord,
@@ -37,6 +54,20 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const SERVER_STARTED_AT = new Date().toISOString();
+
+const pkgInfo = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { name?: string; version?: string };
+    return {
+      appName: 'ApplyAIN by Team AIN',
+      version: parsed.version && parsed.version !== '0.0.0' ? parsed.version : '1.1.0-phase1',
+    };
+  } catch {
+    return { appName: 'ApplyAIN by Team AIN', version: '1.1.0-phase1' };
+  }
+})();
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -46,24 +77,118 @@ const upload = multer({
   },
 });
 
+const scheduledRunLocks = new Set<string>();
+
 function createApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
 
-  // Health & integration status (no secrets exposed)
+  // Larger JSON body limit strictly for /api/resume/extract retry from persisted cloud blobs
+  app.use('/api/resume/extract', express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', standardApiLimiter);
+
+  // Health & operational service summary (no secrets or PII exposed)
   app.get('/api/health', (_req, res) => {
+    const telemetry = getTelemetrySummary();
+    const config = getModelConfig();
+    const firebaseSummary = getFirebaseBackendConfig();
     res.json({
       status: 'ok',
-      service: 'ApplyAIN',
+      service: pkgInfo.appName,
+      version: pkgInfo.version,
+      startedAt: SERVER_STARTED_AT,
+      firebase: firebaseSummary,
+      ai: {
+        configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+        autoSelect: config.autoSelect,
+        primaryRoutineModel: config.primaryRoutineModel,
+        primaryReasoningModel: config.primaryReasoningModel,
+        totalRequests: telemetry.totalRequests,
+        successCount: telemetry.successCount,
+        failureCount: telemetry.failureCount,
+      },
+      discovery: {
+        searchGroundingAvailable: Boolean(
+          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
+        ),
+        connectors: Object.keys(DISCOVERY_CONNECTORS),
+      },
+      scheduler: {
+        schedulerEndpointReady: true,
+        externalSchedulerSecretConfigured: Boolean(process.env.SCHEDULER_SECRET),
+      },
+      storage: {
+        primaryCloudBackend: 'firebase_storage_with_firestore_blob_fallback',
+        maxResumeBytes: 8 * 1024 * 1024,
+      },
       gmailIntegration: GMAIL_INTEGRATION_BLUEPRINT,
     });
   });
 
-  // 1. Resume Upload + Gemini Extraction + Private Storage (Authenticated Owner Only)
+  // Current user capabilities (authoritative owner flag derived from verified token)
+  app.get('/api/me/capabilities', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({
+      uid: req.authUser!.uid,
+      isPlatformOwner: req.authUser!.isPlatformOwner,
+    });
+  });
+
+  // 1A. Decoupled Resume AI Extraction (accepts multipart file OR JSON base64Data for Retry without re-upload)
+  app.post(
+    '/api/resume/extract',
+    requireAuth,
+    aiUsageLimiter,
+    (req, res, next) => {
+      if (req.is('multipart/form-data')) {
+        upload.single('resume')(req, res, next);
+      } else {
+        next();
+      }
+    },
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        let buffer: Buffer | null = null;
+        let mimeType = '';
+
+        if (req.file) {
+          buffer = req.file.buffer;
+          mimeType = req.file.mimetype;
+        } else {
+          const body = req.body as { base64Data?: string; mimeType?: string };
+          if (typeof body.base64Data === 'string' && typeof body.mimeType === 'string') {
+            buffer = Buffer.from(body.base64Data, 'base64');
+            mimeType = body.mimeType;
+          }
+        }
+
+        if (!buffer || !mimeType) {
+          res.status(400).json({ error: 'Please provide a valid PDF or DOCX resume to analyze.' });
+          return;
+        }
+
+        if (!ALLOWED_RESUME_MIME_TYPES.has(mimeType)) {
+          res.status(400).json({ error: 'Only PDF and DOCX resume files are supported.' });
+          return;
+        }
+
+        const extracted = await parseResumeBuffer(buffer, mimeType);
+        res.json({ extracted });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Resume analysis failed. Your stored resume file was preserved safely.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  // Legacy combined upload endpoint kept for compatibility (also resilient)
   app.post(
     '/api/resume/upload',
     requireAuth,
+    aiUsageLimiter,
     upload.single('resume'),
     async (req: AuthenticatedRequest, res) => {
       try {
@@ -78,8 +203,8 @@ function createApp() {
           return;
         }
 
-        const extracted = await parseResumeBuffer(file.buffer, file.mimetype);
         const stored = await saveUserResume(uid, file.originalname, file.mimetype, file.buffer);
+        const extracted = await parseResumeBuffer(file.buffer, file.mimetype);
 
         res.json({
           storage: stored,
@@ -92,7 +217,6 @@ function createApp() {
     },
   );
 
-  // Download own stored resume
   app.get('/api/resume/download/:storageKey', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const uid = req.authUser!.uid;
@@ -113,7 +237,6 @@ function createApp() {
     }
   });
 
-  // Delete own stored resume
   app.delete('/api/resume/:storageKey', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const uid = req.authUser!.uid;
@@ -126,7 +249,6 @@ function createApp() {
     }
   });
 
-  // Delete all private server-side files during account deletion
   app.delete('/api/account/storage', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const uid = req.authUser!.uid;
@@ -138,63 +260,199 @@ function createApp() {
     }
   });
 
-  // 2. Job Discovery: Manual URL Import / Manual Text Parse / Live Board Connectors / Link Verify
-  app.post('/api/discovery/import-url', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const { url, existingJobs } = req.body as {
-        url?: string;
-        existingJobs?: JobRecord[];
-      };
-      if (!url || typeof url !== 'string') {
-        res.status(400).json({ error: 'Job URL is required.' });
+  // 2. Proactive Intelligent AI Job Discovery (P0 Primary)
+  app.post(
+    '/api/discovery/proactive',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const {
+          profile,
+          preferences,
+          existingJobs,
+          maxLeads,
+          minThreshold,
+          searchProfileId,
+          searchProfileName,
+          isFindMore,
+        } = req.body as {
+          profile?: CandidateProfile;
+          preferences?: CareerPreferencesMap;
+          existingJobs?: JobRecord[];
+          maxLeads?: number;
+          minThreshold?: number;
+          searchProfileId?: string;
+          searchProfileName?: string;
+          isFindMore?: boolean;
+        };
+
+        if (!profile || !preferences) {
+          res.status(400).json({ error: 'Candidate profile and career preferences are required.' });
+          return;
+        }
+
+        const outcome = await runProactiveJobDiscovery({
+          profile,
+          preferences,
+          existingJobs: Array.isArray(existingJobs) ? existingJobs : [],
+          maxLeads: typeof maxLeads === 'number' ? maxLeads : 8,
+          minThreshold: typeof minThreshold === 'number' ? minThreshold : 60,
+          searchProfileId,
+          searchProfileName,
+          isFindMore: Boolean(isFindMore),
+        });
+
+        res.json(outcome);
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : 'Proactive job discovery could not complete. Existing records were preserved.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  // Scheduled Daily Discovery runner endpoint (for authenticated user "Run Schedule Now" or authorized Cloud Scheduler webhook)
+  app.post(
+    '/api/discovery/scheduled-run',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      const uid = req.authUser!.uid;
+      if (scheduledRunLocks.has(uid)) {
+        res.status(409).json({ error: 'A discovery run is already in progress for this workspace.' });
         return;
       }
 
-      const job = await importJobFromUrl(url);
-      const duplicateOfJobId = findDuplicateJobId(job, Array.isArray(existingJobs) ? existingJobs : []);
-      res.json({
-        job,
-        isDuplicate: Boolean(duplicateOfJobId),
-        duplicateOfJobId,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to import job URL.';
-      res.status(400).json({ error: message });
-    }
-  });
+      scheduledRunLocks.add(uid);
+      try {
+        const {
+          profile,
+          searchProfiles,
+          existingJobs,
+          maxLeadsPerSearch,
+          minQualificationThreshold,
+        } = req.body as {
+          profile?: CandidateProfile;
+          searchProfiles?: Array<{ id: string; name: string; preferences: CareerPreferencesMap }>;
+          existingJobs?: JobRecord[];
+          maxLeadsPerSearch?: number;
+          minQualificationThreshold?: number;
+        };
 
-  app.post('/api/discovery/parse-text', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const { rawText, applicationUrl, employerHint, titleHint, existingJobs } = req.body as {
-        rawText?: string;
-        applicationUrl?: string;
-        employerHint?: string;
-        titleHint?: string;
-        existingJobs?: JobRecord[];
-      };
-      if (!rawText || typeof rawText !== 'string' || rawText.trim().length < 40) {
-        res.status(400).json({ error: 'Please paste at least 40 characters of the job posting.' });
-        return;
+        if (!profile || !Array.isArray(searchProfiles) || searchProfiles.length === 0) {
+          res.status(400).json({ error: 'At least one enabled search profile is required.' });
+          return;
+        }
+
+        const outcomes = [];
+        let rollingExisting = Array.isArray(existingJobs) ? [...existingJobs] : [];
+
+        for (const sp of searchProfiles.slice(0, 4)) {
+          const outcome = await runProactiveJobDiscovery({
+            profile,
+            preferences: sp.preferences,
+            existingJobs: rollingExisting,
+            maxLeads: maxLeadsPerSearch || 6,
+            minThreshold: minQualificationThreshold ?? 60,
+            searchProfileId: sp.id,
+            searchProfileName: sp.name,
+            isFindMore: false,
+          });
+          outcomes.push({ searchProfileId: sp.id, searchProfileName: sp.name, outcome });
+          rollingExisting = [
+            ...rollingExisting,
+            ...outcome.leads.map(
+              (l) => ({ ...l.job, id: l.job.applicationUrl } as unknown as JobRecord),
+            ),
+          ];
+        }
+
+        res.json({ runs: outcomes });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Scheduled discovery run failed.';
+        res.status(503).json({ error: message });
+      } finally {
+        scheduledRunLocks.delete(uid);
       }
+    },
+  );
 
-      const job = await parseJobContentWithGemini({
-        rawText,
-        applicationUrl: typeof applicationUrl === 'string' ? applicationUrl : '',
-        originalSource: 'Manual Posting Entry',
-        employerHint,
-        titleHint,
-      });
-      const duplicateOfJobId = findDuplicateJobId(job, Array.isArray(existingJobs) ? existingJobs : []);
-      res.json({
-        job,
-        isDuplicate: Boolean(duplicateOfJobId),
-        duplicateOfJobId,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to parse job description.';
-      res.status(400).json({ error: message });
-    }
-  });
+  // Secondary Discovery: Manual URL Import / Manual Text Parse / Live Board Connectors / Link Verify
+  app.post(
+    '/api/discovery/import-url',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { url, existingJobs } = req.body as {
+          url?: string;
+          existingJobs?: JobRecord[];
+        };
+        if (!url || typeof url !== 'string') {
+          res.status(400).json({ error: 'Job URL is required.' });
+          return;
+        }
+
+        const job = await importJobFromUrl(url);
+        const duplicateOfJobId = findDuplicateJobId(
+          job,
+          Array.isArray(existingJobs) ? existingJobs : [],
+        );
+        res.json({
+          job,
+          isDuplicate: Boolean(duplicateOfJobId),
+          duplicateOfJobId,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to import job URL.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/discovery/parse-text',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { rawText, applicationUrl, employerHint, titleHint, existingJobs } = req.body as {
+          rawText?: string;
+          applicationUrl?: string;
+          employerHint?: string;
+          titleHint?: string;
+          existingJobs?: JobRecord[];
+        };
+        if (!rawText || typeof rawText !== 'string' || rawText.trim().length < 40) {
+          res.status(400).json({ error: 'Please paste at least 40 characters of the job posting.' });
+          return;
+        }
+
+        const job = await parseJobContentWithGemini({
+          rawText,
+          applicationUrl: typeof applicationUrl === 'string' ? applicationUrl : '',
+          originalSource: 'Manual Posting Entry',
+          employerHint,
+          titleHint,
+        });
+        const duplicateOfJobId = findDuplicateJobId(
+          job,
+          Array.isArray(existingJobs) ? existingJobs : [],
+        );
+        res.json({
+          job,
+          isDuplicate: Boolean(duplicateOfJobId),
+          duplicateOfJobId,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to parse job description.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
 
   app.post('/api/discovery/connector', requireAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -242,102 +500,256 @@ function createApp() {
   });
 
   // 3. AI Qualification Engine
-  app.post('/api/ai/qualify-job', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const { job, profile, preferences } = req.body as {
-        job?: JobRecord;
-        profile?: CandidateProfile;
-        preferences?: CareerPreferencesMap;
-      };
-      if (!job || !profile || !preferences) {
-        res.status(400).json({ error: 'Job, candidate profile, and preferences are required.' });
-        return;
+  app.post(
+    '/api/ai/qualify-job',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { job, profile, preferences } = req.body as {
+          job?: JobRecord;
+          profile?: CandidateProfile;
+          preferences?: CareerPreferencesMap;
+        };
+        if (!job || !profile || !preferences) {
+          res.status(400).json({ error: 'Job, candidate profile, and preferences are required.' });
+          return;
+        }
+        const analysis = await evaluateJobQualification(job, profile, preferences);
+        res.json({ analysis });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Qualification evaluation failed.';
+        res.status(503).json({ error: message });
       }
-      const analysis = await evaluateJobQualification(job, profile, preferences);
-      res.json({ analysis });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Qualification evaluation failed.';
-      res.status(500).json({ error: message });
-    }
-  });
+    },
+  );
 
-  // 4. Recruitment Email Intelligence
-  app.post('/api/ai/classify-email', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const { subject, senderEmail, bodyText, jobs } = req.body as {
-        subject?: string;
-        senderEmail?: string;
-        bodyText?: string;
-        jobs?: JobRecord[];
-      };
-      if (!subject || !senderEmail || !bodyText) {
-        res.status(400).json({ error: 'Email subject, sender, and body are required.' });
-        return;
+  // 4. Recruitment Email Intelligence (Manual + Authorized Gmail Read-Only Sync)
+  app.post(
+    '/api/ai/classify-email',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { subject, senderEmail, bodyText, jobs } = req.body as {
+          subject?: string;
+          senderEmail?: string;
+          bodyText?: string;
+          jobs?: JobRecord[];
+        };
+        if (!subject || !senderEmail || !bodyText) {
+          res.status(400).json({ error: 'Email subject, sender, and body are required.' });
+          return;
+        }
+        const result = await classifyAndMatchEmail({
+          subject,
+          senderEmail,
+          bodyText,
+          jobs: Array.isArray(jobs) ? jobs : [],
+        });
+        res.json({ result });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Email classification failed.';
+        res.status(503).json({ error: message });
       }
-      const result = await classifyAndMatchEmail({
-        subject,
-        senderEmail,
-        bodyText,
-        jobs: Array.isArray(jobs) ? jobs : [],
-      });
-      res.json({ result });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Email classification failed.';
-      res.status(500).json({ error: message });
-    }
-  });
+    },
+  );
+
+  app.post(
+    '/api/gmail/sync',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const gmailHeader = req.headers['x-gmail-access-token'];
+        const gmailAccessToken =
+          typeof gmailHeader === 'string' && gmailHeader.trim()
+            ? gmailHeader.trim()
+            : '';
+
+        if (!gmailAccessToken) {
+          res.status(400).json({
+            error: 'Gmail read-only authorization token is missing. Please connect Gmail first.',
+          });
+          return;
+        }
+
+        const { labelName, existingMessageIds, jobs, maxResults } = req.body as {
+          labelName?: string;
+          existingMessageIds?: string[];
+          jobs?: JobRecord[];
+          maxResults?: number;
+        };
+
+        const inbox = await fetchGmailRecruitmentMessages({
+          gmailAccessToken,
+          labelName,
+          maxResults: typeof maxResults === 'number' ? maxResults : 12,
+        });
+
+        const seenIds = new Set(Array.isArray(existingMessageIds) ? existingMessageIds : []);
+        const newMessages = inbox.messages.filter((m) => !seenIds.has(m.gmailMessageId));
+        const analyzed: Array<{
+          message: typeof newMessages[number];
+          analysis: Awaited<ReturnType<typeof classifyAndMatchEmail>>;
+        }> = [];
+
+        for (const msg of newMessages) {
+          const analysis = await classifyAndMatchEmail({
+            subject: msg.subject,
+            senderEmail: msg.senderEmail,
+            bodyText: msg.bodyExcerpt,
+            receivedAt: msg.receivedAt,
+            jobs: Array.isArray(jobs) ? jobs : [],
+          });
+          analyzed.push({ message: msg, analysis });
+        }
+
+        res.json({
+          connectedEmail: inbox.connectedEmail,
+          labels: inbox.labels,
+          scannedCount: inbox.messages.length,
+          skippedDuplicateCount: inbox.messages.length - newMessages.length,
+          processedCount: analyzed.length,
+          results: analyzed,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Gmail synchronization failed.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
 
   // 5. Evidence-based Career Insights & Analytics Recommendations
-  app.post('/api/ai/career-insights', requireAuth, async (req: AuthenticatedRequest, res) => {
-    try {
-      const { metricsSummary } = req.body as { metricsSummary?: Record<string, unknown> };
-      if (!metricsSummary) {
-        res.status(400).json({ error: 'Metrics summary is required.' });
-        return;
-      }
+  app.post(
+    '/api/ai/career-insights',
+    requireAuth,
+    aiUsageLimiter,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { metricsSummary } = req.body as { metricsSummary?: Record<string, unknown> };
+        if (!metricsSummary) {
+          res.status(400).json({ error: 'Metrics summary is required.' });
+          return;
+        }
 
-      const insights = await generateStructuredJson<{
-        insights: Array<{
-          title: string;
-          recommendation: string;
-          evidenceLevel: 'sufficient' | 'insufficient_sample' | 'preliminary';
-          caveat: string;
-        }>;
-      }>({
-        systemInstruction: `You are ApplyAIN's Career Analytics advisor.
+        const insights = await generateStructuredJson<{
+          insights: Array<{
+            title: string;
+            recommendation: string;
+            evidenceLevel: 'sufficient' | 'insufficient_sample' | 'preliminary';
+            caveat: string;
+          }>;
+        }>({
+          taskType: 'career_insights',
+          systemInstruction: `You are ApplyAIN's Career Analytics advisor.
 Provide evidence-based career insights strictly grounded in the provided numeric metrics.
 CRITICAL HONESTY RULE:
+- Distinguish factual observations from plausible hypotheses. Never claim a rejection reason unless explicitly documented.
 - If total submitted applications < 10 or category counts < 5, you MUST mark evidenceLevel as "insufficient_sample" or "preliminary" and explicitly state in caveat that the sample size is too small for statistical certainty.
 - Never invent benchmarks or fabricate response rates.`,
-        contents: `CANDIDATE PIPELINE METRICS:\n${JSON.stringify(metricsSummary, null, 2)}`,
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            insights: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  recommendation: { type: Type.STRING },
-                  evidenceLevel: { type: Type.STRING },
-                  caveat: { type: Type.STRING },
+          contents: `CANDIDATE PIPELINE METRICS:\n${JSON.stringify(metricsSummary, null, 2)}`,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              insights: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    recommendation: { type: Type.STRING },
+                    evidenceLevel: { type: Type.STRING },
+                    caveat: { type: Type.STRING },
+                  },
+                  required: ['title', 'recommendation', 'evidenceLevel', 'caveat'],
                 },
-                required: ['title', 'recommendation', 'evidenceLevel', 'caveat'],
               },
             },
+            required: ['insights'],
           },
-          required: ['insights'],
-        },
-        thinkingLevel: ThinkingLevel.LOW,
-      });
+          thinkingLevel: ThinkingLevel.LOW,
+        });
 
-      res.json(insights);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to generate insights.';
-      res.status(500).json({ error: message });
-    }
-  });
+        res.json(insights);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Failed to generate insights.';
+        res.status(503).json({ error: message });
+      }
+    },
+  );
+
+  // 6. Platform Owner Center (Backend RBAC enforced on every endpoint)
+  app.get(
+    '/api/admin/overview',
+    requireAuth,
+    requirePlatformOwner,
+    async (_req: AuthenticatedRequest, res) => {
+      const models = await discoverSupportedModels(false);
+      const firebaseSummary = getFirebaseBackendConfig();
+      res.json({
+        appName: pkgInfo.appName,
+        version: pkgInfo.version,
+        startedAt: SERVER_STARTED_AT,
+        firebase: firebaseSummary,
+        modelConfig: getModelConfig(),
+        models,
+        telemetry: getTelemetrySummary(),
+        services: {
+          aiConfigured: Boolean(
+            process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
+          ),
+          discoveryActive: true,
+          connectors: Object.keys(DISCOVERY_CONNECTORS),
+          schedulerEndpointReady: true,
+          externalSchedulerSecretConfigured: Boolean(process.env.SCHEDULER_SECRET),
+          gmailIntegration: GMAIL_INTEGRATION_BLUEPRINT,
+          storageBackend: 'Firebase Storage + Firestore Blob Fallback (8 MB max)',
+        },
+      });
+    },
+  );
+
+  app.put(
+    '/api/admin/model-config',
+    requireAuth,
+    requirePlatformOwner,
+    (req: AuthenticatedRequest, res) => {
+      const patch = req.body as Partial<
+        Pick<
+          AIModelConfig,
+          'autoSelect' | 'primaryRoutineModel' | 'primaryReasoningModel' | 'fallbackChain'
+        >
+      >;
+      const updated = updateModelConfig(patch, req.authUser!.email || req.authUser!.uid);
+      res.json({
+        modelConfig: updated,
+        models: getModelCatalog(),
+      });
+    },
+  );
+
+  app.post(
+    '/api/admin/test-models',
+    requireAuth,
+    requirePlatformOwner,
+    async (req: AuthenticatedRequest, res) => {
+      const { modelIds } = req.body as { modelIds?: string[] };
+      const catalog = await discoverSupportedModels(true);
+      const targets =
+        Array.isArray(modelIds) && modelIds.length > 0
+          ? modelIds
+          : catalog.map((m) => m.id);
+
+      const results = [];
+      for (const id of targets.slice(0, 5)) {
+        results.push(await testModelAvailability(id));
+      }
+      res.json({ models: catalog, results });
+    },
+  );
 
   return app;
 }
@@ -360,8 +772,11 @@ async function startServer() {
     });
   }
 
+  const firebaseSummary = getFirebaseBackendConfig();
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ApplyAIN server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `ApplyAIN server listening on http://0.0.0.0:${PORT} (project=${firebaseSummary.projectId}, firestoreDatabase=${firebaseSummary.firestoreDatabaseId})`,
+    );
   });
 }
 

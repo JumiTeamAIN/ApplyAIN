@@ -12,6 +12,7 @@ export interface PipelineAnalytics {
   conflictCount: number;
   interviewConversionRate: number;
   rejectionRate: number;
+  employerResponseRate: number;
   avgResponseDays: number | null;
   responseSampleSize: number;
   dailyAppliedCount: number;
@@ -19,6 +20,15 @@ export interface PipelineAnalytics {
   byArrangement: Array<{ label: string; total: number; interviews: number; rate: number }>;
   byResumeVersion: Array<{ version: string; applied: number; interviews: number; rejections: number }>;
   bySource: Array<{ source: string; total: number; qualified: number; interviews: number }>;
+  bySearchProfile: Array<{
+    profileName: string;
+    total: number;
+    qualified: number;
+    applied: number;
+    interviews: number;
+    rejections: number;
+  }>;
+  frequentlyRequestedSkills: Array<{ skill: string; count: number }>;
   topBarriers: Array<{ barrier: string; count: number }>;
   compensationStats: {
     disclosedCount: number;
@@ -43,6 +53,15 @@ const SUBMITTED_STATUSES = new Set([
   'Offer received',
   'Withdrawn',
   'Position closed',
+]);
+
+const EMPLOYER_RESPONDED_STATUSES = new Set([
+  'Under review',
+  'Assessment requested',
+  'Interview requested',
+  'Interview scheduled',
+  'Rejected',
+  'Offer received',
 ]);
 
 const INTERVIEW_STATUSES = new Set([
@@ -78,6 +97,9 @@ export function computePipelineAnalytics(
   ).length;
   const rejectionCount = nonDuplicateJobs.filter((j) => j.status === 'Rejected').length;
   const offerCount = nonDuplicateJobs.filter((j) => j.status === 'Offer received').length;
+  const respondedCount = submittedJobs.filter((j) =>
+    EMPLOYER_RESPONDED_STATUSES.has(j.status),
+  ).length;
   const conflictCount = nonDuplicateJobs.filter(
     (j) =>
       j.status === 'Qualification conflict' ||
@@ -88,6 +110,8 @@ export function computePipelineAnalytics(
     appliedCount > 0 ? Math.round((interviewCount / appliedCount) * 100) : 0;
   const rejectionRate =
     appliedCount > 0 ? Math.round((rejectionCount / appliedCount) * 100) : 0;
+  const employerResponseRate =
+    appliedCount > 0 ? Math.round((respondedCount / appliedCount) * 100) : 0;
 
   // Daily and weekly application counts
   const nowMs = Date.now();
@@ -176,6 +200,51 @@ export function computePipelineAnalytics(
     .map(([source, stats]) => ({ source, ...stats }))
     .sort((a, b) => b.total - a.total);
 
+  // By search profile
+  const spMap = new Map<
+    string,
+    { total: number; qualified: number; applied: number; interviews: number; rejections: number }
+  >();
+  for (const job of nonDuplicateJobs) {
+    const profileName = job.searchProfileName || 'Default Career Preferences';
+    const curr = spMap.get(profileName) || {
+      total: 0,
+      qualified: 0,
+      applied: 0,
+      interviews: 0,
+      rejections: 0,
+    };
+    curr.total += 1;
+    const score =
+      job.qualificationAnalysis?.manualOverrideScore ?? job.qualificationAnalysis?.score ?? 0;
+    if ((job.qualificationAnalysis?.eligible ?? true) && score >= 65) curr.qualified += 1;
+    if (SUBMITTED_STATUSES.has(job.status)) curr.applied += 1;
+    if (INTERVIEW_STATUSES.has(job.status)) curr.interviews += 1;
+    if (job.status === 'Rejected') curr.rejections += 1;
+    spMap.set(profileName, curr);
+  }
+  const bySearchProfile = Array.from(spMap.entries())
+    .map(([profileName, stats]) => ({ profileName, ...stats }))
+    .sort((a, b) => b.total - a.total);
+
+  // Frequently requested skills / qualifications
+  const skillFreqMap = new Map<string, number>();
+  for (const job of nonDuplicateJobs) {
+    for (const s of job.qualificationAnalysis?.matchingSkills || []) {
+      skillFreqMap.set(s, (skillFreqMap.get(s) || 0) + 1);
+    }
+    for (const req of (job.requiredQualifications || []).slice(0, 6)) {
+      const normalized = req.slice(0, 64).trim();
+      if (normalized) {
+        skillFreqMap.set(normalized, (skillFreqMap.get(normalized) || 0) + 1);
+      }
+    }
+  }
+  const frequentlyRequestedSkills = Array.from(skillFreqMap.entries())
+    .map(([skill, count]) => ({ skill, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8);
+
   // Top qualification barriers
   const barrierMap = new Map<string, number>();
   for (const job of nonDuplicateJobs) {
@@ -217,7 +286,7 @@ export function computePipelineAnalytics(
       ? 'No applications submitted yet. Submit and track applications to measure conversion rates.'
       : appliedCount < 10
         ? `Small sample size (${appliedCount} submitted application${appliedCount === 1 ? '' : 's'}). Treat conversion percentages and category trends as preliminary until at least 10–15 applications are recorded.`
-        : `Sample size of ${appliedCount} submitted applications provides directional signal across stages and sources.`;
+        : `Sample size of ${appliedCount} submitted applications provides directional signal across stages, search profiles, and sources.`;
 
   return {
     totalDiscovered,
@@ -231,6 +300,7 @@ export function computePipelineAnalytics(
     conflictCount,
     interviewConversionRate,
     rejectionRate,
+    employerResponseRate,
     avgResponseDays,
     responseSampleSize: responseDeltas.length,
     dailyAppliedCount,
@@ -238,6 +308,8 @@ export function computePipelineAnalytics(
     byArrangement,
     byResumeVersion,
     bySource,
+    bySearchProfile,
+    frequentlyRequestedSkills,
     topBarriers,
     compensationStats: {
       disclosedCount: disclosedJobs.length,

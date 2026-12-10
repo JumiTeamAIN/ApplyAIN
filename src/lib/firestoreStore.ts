@@ -19,11 +19,15 @@ import type {
   AuditLog,
   CandidateProfile,
   CareerPreferencesMap,
+  DiscoveryRunSummary,
+  DiscoverySchedule,
   JobActivity,
   JobRecord,
   JobStatus,
+  PostingAvailabilityStatus,
   QualificationAnalysis,
   RecruitmentEmail,
+  SearchProfile,
   UserAccount,
 } from '../types/applyain';
 
@@ -70,6 +74,24 @@ export function createDefaultPreferences(): CareerPreferencesMap {
   };
 }
 
+export function createDefaultSchedule(uid: string): DiscoverySchedule {
+  return {
+    ownerId: uid,
+    enabled: false,
+    frequency: 'daily',
+    preferredTime: '08:00',
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Los_Angeles',
+    maxLeadsPerSearch: 8,
+    minQualificationThreshold: 60,
+    activeSearchProfileIds: [],
+    notificationsEnabled: true,
+    schedulerProvisioned: false,
+    lastRunAt: '',
+    nextRunAt: '',
+    lastRunStatus: 'Not yet executed',
+  };
+}
+
 export function createEmptyCandidateProfile(uid: string): CandidateProfile {
   return {
     ownerId: uid,
@@ -80,7 +102,11 @@ export function createEmptyCandidateProfile(uid: string): CandidateProfile {
     resumeFileName: '',
     resumeMimeType: '',
     resumeStorageKey: '',
+    resumeStorageProvider: 'none',
+    resumeSizeBytes: 0,
     resumeUploadedAt: '',
+    extractionStatus: 'idle',
+    extractionError: '',
     verificationStatus: 'unverified',
     verifiedAt: '',
     employmentHistory: [],
@@ -169,6 +195,9 @@ export async function ensureUserWorkspace(
         weeklyGoal: 10,
         emailRetentionDays: 90,
         gmailConnected: false,
+        gmailEmail: '',
+        gmailLabel: 'INBOX',
+        gmailSyncFrequencyHours: 24,
       };
       await setDoc(doc(db, 'users', uid), {
         ...initialAccount,
@@ -196,7 +225,10 @@ export async function ensureUserWorkspace(
       });
       profile = emptyProfile;
     } else {
-      profile = profSnap.data() as CandidateProfile;
+      profile = {
+        ...createEmptyCandidateProfile(uid),
+        ...(profSnap.data() as Partial<CandidateProfile>),
+      };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, profilePath);
@@ -228,7 +260,20 @@ export async function ensureUserWorkspace(
 
 export async function updateUserAccountSettings(
   uid: string,
-  updates: Partial<Pick<UserAccount, 'displayName' | 'dailyGoal' | 'weeklyGoal' | 'emailRetentionDays'>>,
+  updates: Partial<
+    Pick<
+      UserAccount,
+      | 'displayName'
+      | 'dailyGoal'
+      | 'weeklyGoal'
+      | 'emailRetentionDays'
+      | 'gmailConnected'
+      | 'gmailEmail'
+      | 'gmailLabel'
+      | 'gmailSyncFrequencyHours'
+      | 'gmailLastSyncedAt'
+    >
+  >,
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
@@ -250,28 +295,38 @@ export async function saveCandidateProfileDoc(
 ): Promise<void> {
   const path = `users/${uid}/profile/candidate`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'profile', 'candidate'), {
-      fullName: (profile.fullName || '').slice(0, 120),
-      headline: (profile.headline || '').slice(0, 200),
-      location: (profile.location || '').slice(0, 160),
-      summary: (profile.summary || '').slice(0, 4000),
-      resumeFileName: (profile.resumeFileName || '').slice(0, 255),
-      resumeMimeType: (profile.resumeMimeType || '').slice(0, 120),
-      resumeStorageKey: (profile.resumeStorageKey || '').slice(0, 255),
-      resumeUploadedAt: (profile.resumeUploadedAt || '').slice(0, 64),
-      verificationStatus: profile.verificationStatus,
-      verifiedAt: (profile.verifiedAt || '').slice(0, 64),
-      employmentHistory: profile.employmentHistory.slice(0, 30),
-      education: profile.education.slice(0, 20),
-      certifications: profile.certifications.slice(0, 30),
-      technicalSkills: profile.technicalSkills.slice(0, 80),
-      transferableSkills: profile.transferableSkills.slice(0, 50),
-      leadershipExperience: profile.leadershipExperience.slice(0, 25),
-      accomplishments: profile.accomplishments.slice(0, 30),
-      projects: profile.projects.slice(0, 30),
-      resumeVersions: profile.resumeVersions.slice(0, 15),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(
+      doc(db, 'users', uid, 'profile', 'candidate'),
+      stripUndefined({
+        fullName: (profile.fullName || '').slice(0, 120),
+        headline: (profile.headline || '').slice(0, 200),
+        location: (profile.location || '').slice(0, 160),
+        summary: (profile.summary || '').slice(0, 4000),
+        resumeFileName: (profile.resumeFileName || '').slice(0, 255),
+        resumeMimeType: (profile.resumeMimeType || '').slice(0, 120),
+        resumeStorageKey: (profile.resumeStorageKey || '').slice(0, 255),
+        resumeStorageProvider: profile.resumeStorageProvider || 'none',
+        resumeSizeBytes:
+          typeof profile.resumeSizeBytes === 'number'
+            ? Math.max(0, Math.min(8388608, Math.round(profile.resumeSizeBytes)))
+            : 0,
+        resumeUploadedAt: (profile.resumeUploadedAt || '').slice(0, 64),
+        extractionStatus: profile.extractionStatus || 'idle',
+        extractionError: (profile.extractionError || '').slice(0, 500),
+        verificationStatus: profile.verificationStatus,
+        verifiedAt: (profile.verifiedAt || '').slice(0, 64),
+        employmentHistory: profile.employmentHistory.slice(0, 30),
+        education: profile.education.slice(0, 20),
+        certifications: profile.certifications.slice(0, 30),
+        technicalSkills: profile.technicalSkills.slice(0, 80),
+        transferableSkills: profile.transferableSkills.slice(0, 50),
+        leadershipExperience: profile.leadershipExperience.slice(0, 25),
+        accomplishments: profile.accomplishments.slice(0, 30),
+        projects: profile.projects.slice(0, 30),
+        resumeVersions: profile.resumeVersions.slice(0, 15),
+        updatedAt: serverTimestamp(),
+      }),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -292,6 +347,194 @@ export async function saveCareerPreferencesDoc(
   }
 }
 
+// Multiple Career Search Profiles
+export async function fetchSearchProfiles(uid: string): Promise<SearchProfile[]> {
+  const path = `users/${uid}/searchProfiles`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'searchProfiles'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(25),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      ...(d.data() as Omit<SearchProfile, 'id'>),
+      id: d.id,
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveSearchProfileDoc(
+  uid: string,
+  input: Omit<SearchProfile, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'> & { id?: string },
+): Promise<SearchProfile> {
+  const profileId = input.id || `sp_${crypto.randomUUID().slice(0, 12)}`;
+  const path = `users/${uid}/searchProfiles/${profileId}`;
+  try {
+    const existingSnap = await getDoc(doc(db, 'users', uid, 'searchProfiles', profileId));
+    if (existingSnap.exists()) {
+      await updateDoc(doc(db, 'users', uid, 'searchProfiles', profileId), {
+        name: input.name.slice(0, 120),
+        enabled: Boolean(input.enabled),
+        priority: input.priority,
+        autoDiscover: Boolean(input.autoDiscover),
+        preferences: input.preferences,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', uid, 'searchProfiles', profileId), {
+        ownerId: uid,
+        name: input.name.slice(0, 120),
+        enabled: Boolean(input.enabled),
+        priority: input.priority,
+        autoDiscover: Boolean(input.autoDiscover),
+        preferences: input.preferences,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      ...input,
+      id: profileId,
+      ownerId: uid,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteSearchProfileDoc(uid: string, profileId: string): Promise<void> {
+  const path = `users/${uid}/searchProfiles/${profileId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'searchProfiles', profileId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Discovery Schedule
+export async function fetchDiscoverySchedule(uid: string): Promise<DiscoverySchedule> {
+  const path = `users/${uid}/schedules/daily_discovery`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'schedules', 'daily_discovery'));
+    if (!snap.exists()) {
+      return createDefaultSchedule(uid);
+    }
+    return {
+      ...createDefaultSchedule(uid),
+      ...(snap.data() as Partial<DiscoverySchedule>),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveDiscoveryScheduleDoc(
+  uid: string,
+  schedule: DiscoverySchedule,
+): Promise<DiscoverySchedule> {
+  const path = `users/${uid}/schedules/daily_discovery`;
+  try {
+    const existingSnap = await getDoc(doc(db, 'users', uid, 'schedules', 'daily_discovery'));
+    const payload = stripUndefined({
+      ownerId: uid,
+      enabled: Boolean(schedule.enabled),
+      frequency: schedule.frequency,
+      preferredTime: schedule.preferredTime.slice(0, 16),
+      timeZone: schedule.timeZone.slice(0, 80),
+      maxLeadsPerSearch: Math.max(1, Math.min(30, Math.round(schedule.maxLeadsPerSearch))),
+      minQualificationThreshold: Math.max(
+        0,
+        Math.min(100, Math.round(schedule.minQualificationThreshold)),
+      ),
+      activeSearchProfileIds: schedule.activeSearchProfileIds.slice(0, 20),
+      notificationsEnabled: Boolean(schedule.notificationsEnabled),
+      schedulerProvisioned: Boolean(schedule.schedulerProvisioned),
+      lastRunAt: (schedule.lastRunAt || '').slice(0, 64),
+      nextRunAt: (schedule.nextRunAt || '').slice(0, 64),
+      lastRunStatus: (schedule.lastRunStatus || '').slice(0, 240),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (existingSnap.exists()) {
+      await updateDoc(doc(db, 'users', uid, 'schedules', 'daily_discovery'), payload);
+    } else {
+      await setDoc(doc(db, 'users', uid, 'schedules', 'daily_discovery'), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return { ...schedule, ownerId: uid };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// Discovery Runs
+export async function fetchDiscoveryRuns(uid: string): Promise<DiscoveryRunSummary[]> {
+  const path = `users/${uid}/discoveryRuns`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'discoveryRuns'),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(20),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        ...(data as Omit<DiscoveryRunSummary, 'id' | 'createdAt'>),
+        id: d.id,
+        createdAt: formatIsoTimestamp(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createDiscoveryRunDoc(
+  uid: string,
+  run: Omit<DiscoveryRunSummary, 'id' | 'ownerId' | 'createdAt'>,
+): Promise<DiscoveryRunSummary> {
+  const runId = `run_${crypto.randomUUID().slice(0, 12)}`;
+  const path = `users/${uid}/discoveryRuns/${runId}`;
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'discoveryRuns', runId),
+      stripUndefined({
+        ownerId: uid,
+        trigger: run.trigger,
+        searchProfileId: run.searchProfileId ? run.searchProfileId.slice(0, 128) : undefined,
+        searchProfileName: run.searchProfileName ? run.searchProfileName.slice(0, 120) : undefined,
+        queriesExecuted: run.queriesExecuted.slice(0, 25),
+        sourcesUsed: run.sourcesUsed.slice(0, 30),
+        discoveredCount: Math.max(0, Math.min(500, run.discoveredCount)),
+        qualifiedCount: Math.max(0, Math.min(500, run.qualifiedCount)),
+        reviewRequiredCount: Math.max(0, Math.min(500, run.reviewRequiredCount)),
+        duplicateExcludedCount: Math.max(0, Math.min(500, run.duplicateExcludedCount)),
+        restrictionExcludedCount: Math.max(0, Math.min(500, run.restrictionExcludedCount)),
+        expiredCount: Math.max(0, Math.min(500, run.expiredCount)),
+        sourceFailureCount: Math.max(0, Math.min(500, run.sourceFailureCount)),
+        createdAt: serverTimestamp(),
+      }),
+    );
+    return {
+      ...run,
+      id: runId,
+      ownerId: uid,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// Jobs
 export async function fetchUserJobs(uid: string): Promise<JobRecord[]> {
   const path = `users/${uid}/jobs`;
   try {
@@ -299,7 +542,7 @@ export async function fetchUserJobs(uid: string): Promise<JobRecord[]> {
       collection(db, 'users', uid, 'jobs'),
       where('ownerId', '==', uid),
       orderBy('createdAt', 'desc'),
-      limit(100),
+      limit(150),
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({
@@ -323,6 +566,7 @@ export async function createUserJob(
     title: input.title.slice(0, 200),
     location: input.location.slice(0, 180),
     workArrangement: input.workArrangement,
+    employmentType: input.employmentType ? input.employmentType.slice(0, 64) : undefined,
     salaryDisclosed: Boolean(input.salaryDisclosed),
     salaryMin: input.salaryDisclosed ? input.salaryMin : undefined,
     salaryMax: input.salaryDisclosed ? input.salaryMax : undefined,
@@ -332,17 +576,30 @@ export async function createUserJob(
     preferredQualifications: input.preferredQualifications.slice(0, 40),
     educationRequirements: input.educationRequirements.slice(0, 1000),
     educationCategory: input.educationCategory,
+    postingUrl: input.postingUrl ? input.postingUrl.slice(0, 2048) : undefined,
     applicationUrl: input.applicationUrl.slice(0, 2048),
     originalSource: input.originalSource.slice(0, 160),
+    additionalSources: input.additionalSources?.slice(0, 25),
     requisitionId: input.requisitionId ? input.requisitionId.slice(0, 80) : undefined,
+    postingDate: input.postingDate ? input.postingDate.slice(0, 64) : undefined,
     dateDiscovered: input.dateDiscovered,
     dateLastVerified: input.dateLastVerified,
+    postingStatus: input.postingStatus || (input.isExpired ? 'Expired' : 'Active'),
+    verificationNote: input.verificationNote ? input.verificationNote.slice(0, 500) : undefined,
     isDuplicate: Boolean(input.isDuplicate),
     duplicateOfJobId: input.duplicateOfJobId || undefined,
+    isRepost: Boolean(input.isRepost),
+    repostedFromJobId: input.repostedFromJobId || undefined,
     isExpired: Boolean(input.isExpired),
     status: input.status,
+    searchProfileId: input.searchProfileId ? input.searchProfileId.slice(0, 128) : undefined,
+    searchProfileName: input.searchProfileName ? input.searchProfileName.slice(0, 120) : undefined,
     appliedAt: input.appliedAt || undefined,
     resumeVersionUsed: input.resumeVersionUsed || undefined,
+    recruiterName: input.recruiterName ? input.recruiterName.slice(0, 120) : undefined,
+    recruiterEmail: input.recruiterEmail ? input.recruiterEmail.slice(0, 320) : undefined,
+    hiringManager: input.hiringManager ? input.hiringManager.slice(0, 120) : undefined,
+    archived: Boolean(input.archived),
     notes: input.notes ? input.notes.slice(0, 4000) : undefined,
     qualificationAnalysis: input.qualificationAnalysis || undefined,
     createdAt: serverTimestamp(),
@@ -355,7 +612,7 @@ export async function createUserJob(
       type: 'discovered',
       toStatus: input.status,
       summary: `Job added from ${input.originalSource}`,
-      actor: 'user',
+      actor: input.searchProfileId ? 'discovery_engine' : 'user',
       reversible: false,
     });
     return {
@@ -368,6 +625,32 @@ export async function createUserJob(
   }
 }
 
+export async function consolidateJobDuplicateSource(
+  uid: string,
+  job: JobRecord,
+  newSource: string,
+): Promise<string[]> {
+  const path = `users/${uid}/jobs/${job.id}`;
+  const currentSources = Array.isArray(job.additionalSources) ? job.additionalSources : [];
+  if (
+    job.originalSource.toLowerCase().includes(newSource.toLowerCase()) ||
+    currentSources.some((s) => s.toLowerCase() === newSource.toLowerCase())
+  ) {
+    return currentSources;
+  }
+  const updatedSources = [...currentSources, newSource].slice(0, 25);
+  try {
+    await updateDoc(doc(db, 'users', uid, 'jobs', job.id), {
+      dateLastVerified: new Date().toISOString(),
+      additionalSources: updatedSources,
+      updatedAt: serverTimestamp(),
+    });
+    return updatedSources;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateUserJobStatus(
   uid: string,
   jobId: string,
@@ -376,8 +659,12 @@ export async function updateUserJobStatus(
     toStatus: JobStatus;
     appliedAt?: string;
     resumeVersionUsed?: string;
+    recruiterName?: string;
+    recruiterEmail?: string;
+    hiringManager?: string;
+    archived?: boolean;
     notes?: string;
-    actor?: 'user' | 'email_automation' | 'ai_engine';
+    actor?: 'user' | 'email_automation' | 'ai_engine' | 'discovery_engine';
     activitySummary?: string;
     reversible?: boolean;
   },
@@ -390,6 +677,13 @@ export async function updateUserJobStatus(
         status: options.toStatus,
         appliedAt: options.appliedAt,
         resumeVersionUsed: options.resumeVersionUsed,
+        recruiterName:
+          options.recruiterName !== undefined ? options.recruiterName.slice(0, 120) : undefined,
+        recruiterEmail:
+          options.recruiterEmail !== undefined ? options.recruiterEmail.slice(0, 320) : undefined,
+        hiringManager:
+          options.hiringManager !== undefined ? options.hiringManager.slice(0, 120) : undefined,
+        archived: options.archived,
         notes: options.notes !== undefined ? options.notes.slice(0, 4000) : undefined,
         updatedAt: serverTimestamp(),
       }),
@@ -439,6 +733,8 @@ export async function updateUserJobVerification(
   patch: {
     dateLastVerified: string;
     isExpired: boolean;
+    postingStatus?: PostingAvailabilityStatus;
+    verificationNote?: string;
     status?: JobStatus;
   },
 ): Promise<void> {
@@ -449,6 +745,8 @@ export async function updateUserJobVerification(
       stripUndefined({
         dateLastVerified: patch.dateLastVerified,
         isExpired: patch.isExpired,
+        postingStatus: patch.postingStatus,
+        verificationNote: patch.verificationNote?.slice(0, 500),
         status: patch.status,
         updatedAt: serverTimestamp(),
       }),
@@ -485,7 +783,7 @@ export async function appendJobActivity(
     fromStatus?: string;
     toStatus?: string;
     summary: string;
-    actor: 'user' | 'email_automation' | 'ai_engine';
+    actor: 'user' | 'email_automation' | 'ai_engine' | 'discovery_engine';
     reversible: boolean;
   },
 ): Promise<JobActivity> {
@@ -563,7 +861,7 @@ export async function fetchUserEmails(uid: string): Promise<RecruitmentEmail[]> 
       collection(db, 'users', uid, 'emails'),
       where('ownerId', '==', uid),
       orderBy('createdAt', 'desc'),
-      limit(100),
+      limit(150),
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({
@@ -586,6 +884,8 @@ export async function createUserEmailRecord(
       doc(db, 'users', uid, 'emails', emailId),
       stripUndefined({
         ownerId: uid,
+        gmailMessageId: input.gmailMessageId?.slice(0, 200),
+        gmailThreadId: input.gmailThreadId?.slice(0, 200),
         subject: input.subject.slice(0, 300),
         senderEmail: input.senderEmail.slice(0, 320),
         employerGuess: input.employerGuess?.slice(0, 180),
@@ -699,7 +999,7 @@ export async function deleteAllUserFirestoreData(uid: string): Promise<void> {
   try {
     // 1. Delete jobs and nested activity subcollections
     const jobsSnap = await getDocs(
-      query(collection(db, 'users', uid, 'jobs'), where('ownerId', '==', uid), limit(100)),
+      query(collection(db, 'users', uid, 'jobs'), where('ownerId', '==', uid), limit(150)),
     );
     for (const jobDoc of jobsSnap.docs) {
       const actSnap = await getDocs(
@@ -715,30 +1015,22 @@ export async function deleteAllUserFirestoreData(uid: string): Promise<void> {
       await actBatch.commit();
     }
 
-    // 2. Delete emails
-    const emailSnap = await getDocs(
-      query(collection(db, 'users', uid, 'emails'), where('ownerId', '==', uid), limit(100)),
-    );
-    if (!emailSnap.empty) {
-      const emailBatch = writeBatch(db);
-      emailSnap.docs.forEach((d) => emailBatch.delete(d.ref));
-      await emailBatch.commit();
+    // 2. Delete emails, auditLogs, resumeBlobs, searchProfiles, discoveryRuns, schedules
+    for (const sub of ['emails', 'auditLogs', 'resumeBlobs', 'searchProfiles', 'discoveryRuns', 'schedules']) {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, sub), where('ownerId', '==', uid), limit(150)),
+      );
+      if (!snap.empty) {
+        const batch = writeBatch(db);
+        snap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
     }
 
-    // 3. Delete auditLogs
-    const auditSnap = await getDocs(
-      query(collection(db, 'users', uid, 'auditLogs'), where('ownerId', '==', uid), limit(100)),
-    );
-    if (!auditSnap.empty) {
-      const auditBatch = writeBatch(db);
-      auditSnap.docs.forEach((d) => auditBatch.delete(d.ref));
-      await auditBatch.commit();
-    }
-
-    // 4. Delete profile, preferences, and user root document
-    await deleteDoc(doc(db, 'users', uid, 'profile', 'candidate'));
-    await deleteDoc(doc(db, 'users', uid, 'preferences', 'career'));
-    await deleteDoc(doc(db, 'users', uid));
+    // 3. Delete profile, preferences, and user root document
+    await deleteDoc(doc(db, 'users', uid, 'profile', 'candidate')).catch(() => {});
+    await deleteDoc(doc(db, 'users', uid, 'preferences', 'career')).catch(() => {});
+    await deleteDoc(doc(db, 'users', uid)).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, base);
   }

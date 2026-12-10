@@ -31,6 +31,8 @@ export const ALL_JOB_STATUSES: JobStatus[] = [
   'Position closed',
 ];
 
+export type PostingAvailabilityStatus = 'Active' | 'Expired' | 'Closed' | 'Unverified';
+
 export type PreferenceClassification = 'required' | 'preferred' | 'flexible';
 
 export type WorkArrangement = 'Remote' | 'Hybrid' | 'On-site' | 'Unspecified';
@@ -39,7 +41,8 @@ export type EducationCategory =
   | 'mandatory'
   | 'preferred'
   | 'equivalent_experience'
-  | 'unspecified';
+  | 'unspecified'
+  | 'ambiguous';
 
 export type EmailClassification =
   | 'application_confirmation'
@@ -47,6 +50,7 @@ export type EmailClassification =
   | 'interview_invitation'
   | 'assessment_request'
   | 'additional_info_request'
+  | 'status_update'
   | 'offer'
   | 'position_closed'
   | 'ambiguous';
@@ -58,6 +62,8 @@ export type EmailStatusAction =
   | 'dismissed'
   | 'reversed';
 
+export type ResumeStorageProvider = 'firebase_storage' | 'firestore_blob' | 'none';
+
 export interface UserAccount {
   uid: string;
   email: string;
@@ -66,6 +72,10 @@ export interface UserAccount {
   weeklyGoal: number;
   emailRetentionDays: number;
   gmailConnected: boolean;
+  gmailEmail?: string;
+  gmailLabel?: string;
+  gmailSyncFrequencyHours?: number;
+  gmailLastSyncedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -114,7 +124,11 @@ export interface CandidateProfile {
   resumeFileName: string;
   resumeMimeType: string;
   resumeStorageKey: string;
+  resumeStorageProvider?: ResumeStorageProvider;
+  resumeSizeBytes?: number;
   resumeUploadedAt: string;
+  extractionStatus?: 'idle' | 'extracting' | 'completed' | 'failed';
+  extractionError?: string;
   verificationStatus: 'unverified' | 'verified';
   verifiedAt: string;
   employmentHistory: EmploymentItem[];
@@ -184,6 +198,54 @@ export interface CareerPreferencesDoc {
   updatedAt?: unknown;
 }
 
+export interface SearchProfile {
+  id: string;
+  ownerId: string;
+  name: string;
+  enabled: boolean;
+  priority: 'high' | 'medium' | 'low';
+  autoDiscover: boolean;
+  preferences: CareerPreferencesMap;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DiscoverySchedule {
+  ownerId: string;
+  enabled: boolean;
+  frequency: 'daily' | 'weekdays' | 'weekly';
+  preferredTime: string; // HH:mm
+  timeZone: string;
+  maxLeadsPerSearch: number;
+  minQualificationThreshold: number;
+  activeSearchProfileIds: string[];
+  notificationsEnabled: boolean;
+  schedulerProvisioned: boolean;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastRunStatus?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DiscoveryRunSummary {
+  id: string;
+  ownerId: string;
+  trigger: 'manual' | 'find_more' | 'scheduled';
+  searchProfileId?: string;
+  searchProfileName?: string;
+  queriesExecuted: string[];
+  sourcesUsed: string[];
+  discoveredCount: number;
+  qualifiedCount: number;
+  reviewRequiredCount: number;
+  duplicateExcludedCount: number;
+  restrictionExcludedCount: number;
+  expiredCount: number;
+  sourceFailureCount: number;
+  createdAt: string;
+}
+
 export interface EducationAnalysis {
   category: EducationCategory;
   requirementSummary: string;
@@ -200,11 +262,14 @@ export interface AlternativeCareerSuggestion {
 export interface QualificationAnalysis {
   score: number;
   eligible: boolean;
+  eligibilityStatus?: 'confirmed' | 'potential' | 'conflict';
   reasons: string[];
   matchingSkills: string[];
   transferableExperience: string[];
   missingQualifications: string[];
   mandatoryConflicts: string[];
+  potentialConcerns?: string[];
+  evidenceQuotes?: string[];
   educationAnalysis: EducationAnalysis;
   recommendedResumeVersion: string;
   alternativeCareers: AlternativeCareerSuggestion[];
@@ -220,6 +285,7 @@ export interface JobRecord {
   title: string;
   location: string;
   workArrangement: WorkArrangement;
+  employmentType?: string;
   salaryDisclosed: boolean;
   salaryMin?: number;
   salaryMax?: number;
@@ -229,17 +295,30 @@ export interface JobRecord {
   preferredQualifications: string[];
   educationRequirements: string;
   educationCategory: EducationCategory;
+  postingUrl?: string;
   applicationUrl: string;
   originalSource: string;
+  additionalSources?: string[];
   requisitionId?: string;
+  postingDate?: string;
   dateDiscovered: string;
   dateLastVerified: string;
+  postingStatus?: PostingAvailabilityStatus;
+  verificationNote?: string;
   isDuplicate: boolean;
   duplicateOfJobId?: string;
+  isRepost?: boolean;
+  repostedFromJobId?: string;
   isExpired: boolean;
   status: JobStatus;
+  searchProfileId?: string;
+  searchProfileName?: string;
   appliedAt?: string;
   resumeVersionUsed?: string;
+  recruiterName?: string;
+  recruiterEmail?: string;
+  hiringManager?: string;
+  archived?: boolean;
   notes?: string;
   qualificationAnalysis?: QualificationAnalysis;
   isDemo?: boolean;
@@ -255,7 +334,7 @@ export interface JobActivity {
   fromStatus?: string;
   toStatus?: string;
   summary: string;
-  actor: 'user' | 'email_automation' | 'ai_engine';
+  actor: 'user' | 'email_automation' | 'ai_engine' | 'discovery_engine';
   reversible: boolean;
   reversed: boolean;
   createdAt: string;
@@ -264,6 +343,8 @@ export interface JobActivity {
 export interface RecruitmentEmail {
   id: string;
   ownerId: string;
+  gmailMessageId?: string;
+  gmailThreadId?: string;
   subject: string;
   senderEmail: string;
   employerGuess?: string;
@@ -291,6 +372,51 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export interface AIModelDefinition {
+  id: string;
+  displayName: string;
+  tier: 'flash-lite' | 'flash' | 'pro';
+  supportsPdf: boolean;
+  supportsStructuredJson: boolean;
+  supportsGoogleSearch: boolean;
+  inputCostPer1MTokensUsd: number;
+  outputCostPer1MTokensUsd: number;
+  validated?: boolean;
+}
+
+export interface AIModelConfig {
+  autoSelect: boolean;
+  primaryRoutineModel: string;
+  primaryReasoningModel: string;
+  fallbackChain: string[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AITelemetrySummary {
+  totalRequests: number;
+  successCount: number;
+  failureCount: number;
+  fallbackCount: number;
+  avgLatencyMs: number;
+  totalPromptTokens: number;
+  totalOutputTokens: number;
+  estimatedCostUsd: number;
+  recentEvents: Array<{
+    id: string;
+    taskType: string;
+    modelRequested: string;
+    modelUsed: string;
+    success: boolean;
+    fallbackUsed: boolean;
+    latencyMs: number;
+    statusCode?: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+    timestamp: string;
+  }>;
+}
+
 export type WorkspaceSection =
   | 'dashboard'
   | 'profile'
@@ -299,4 +425,5 @@ export type WorkspaceSection =
   | 'tracker'
   | 'emails'
   | 'analytics'
-  | 'security';
+  | 'security'
+  | 'owner';

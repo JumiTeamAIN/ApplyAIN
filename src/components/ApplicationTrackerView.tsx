@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Archive, ExternalLink, RefreshCw, Search, Trash2 } from 'lucide-react';
 import {
   ALL_JOB_STATUSES,
   type CandidateProfile,
@@ -20,6 +20,12 @@ interface ApplicationTrackerViewProps {
     appliedAt: string,
     resumeVersionUsed: string,
     notes: string,
+    extra?: {
+      recruiterName?: string;
+      recruiterEmail?: string;
+      hiringManager?: string;
+      archived?: boolean;
+    },
   ) => Promise<void>;
   onRunQualification: (job: JobRecord) => Promise<QualificationAnalysis>;
   onSaveOverride: (
@@ -55,12 +61,17 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
   loadJobActivities,
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [showArchived, setShowArchived] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(jobs[0]?.id ?? null);
 
   const [draftStatus, setDraftStatus] = useState<JobStatus>('New');
   const [draftAppliedAt, setDraftAppliedAt] = useState('');
   const [draftResumeVersion, setDraftResumeVersion] = useState('');
+  const [draftRecruiterName, setDraftRecruiterName] = useState('');
+  const [draftRecruiterEmail, setDraftRecruiterEmail] = useState('');
+  const [draftHiringManager, setDraftHiringManager] = useState('');
+  const [draftArchived, setDraftArchived] = useState(false);
   const [draftNotes, setDraftNotes] = useState('');
   const [overrideScoreInput, setOverrideScoreInput] = useState('');
   const [overrideNoteInput, setOverrideNoteInput] = useState('');
@@ -73,13 +84,15 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   const filteredJobs = jobs.filter((job) => {
+    if (!showArchived && job.archived) return false;
     if (statusFilter !== 'ALL' && job.status !== statusFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       return (
         job.title.toLowerCase().includes(q) ||
         job.employer.toLowerCase().includes(q) ||
-        job.location.toLowerCase().includes(q)
+        job.location.toLowerCase().includes(q) ||
+        (job.searchProfileName || '').toLowerCase().includes(q)
       );
     }
     return true;
@@ -101,6 +114,10 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
         profile.resumeVersions[0]?.label ||
         'Primary Verified Resume',
     );
+    setDraftRecruiterName(selectedJob.recruiterName || '');
+    setDraftRecruiterEmail(selectedJob.recruiterEmail || '');
+    setDraftHiringManager(selectedJob.hiringManager || '');
+    setDraftArchived(Boolean(selectedJob.archived));
     setDraftNotes(selectedJob.notes || '');
     setOverrideScoreInput(
       selectedJob.qualificationAnalysis?.manualOverrideScore !== null &&
@@ -135,6 +152,12 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
         appliedIso,
         draftResumeVersion,
         draftNotes,
+        {
+          recruiterName: draftRecruiterName,
+          recruiterEmail: draftRecruiterEmail,
+          hiringManager: draftHiringManager,
+          archived: draftArchived,
+        },
       );
       const refreshed = await loadJobActivities(selectedJob.id);
       setActivities(refreshed);
@@ -185,6 +208,16 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
   const safeAppUrl = selectedJob ? getSafeExternalUrl(selectedJob.applicationUrl) : null;
   const qa = selectedJob?.qualificationAnalysis;
 
+  const eligibilityLabel = (status?: QualificationAnalysis['eligibilityStatus'], eligible?: boolean) => {
+    if (status === 'conflict' || eligible === false) {
+      return { text: 'Mandatory restriction conflict', cls: 'text-red-700' };
+    }
+    if (status === 'potential') {
+      return { text: 'Potential fit — verify concerns', cls: 'text-amber-700' };
+    }
+    return { text: 'Meets mandatory restrictions', cls: 'text-emerald-700' };
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -193,18 +226,18 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
             Application Tracker &amp; AI Qualification
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            Inspect qualification alignment, review mandatory restriction conflicts, and track every stage manually. Opening an employer link never auto-marks an application as submitted.
+            Track application stages independently from posting availability, inspect nuanced qualification evidence, and maintain recruiter contact history.
           </p>
         </div>
       </div>
 
       {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Filter by role, employer, or location..."
+            placeholder="Filter by role, employer, location, or search profile..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg"
@@ -222,6 +255,14 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
             </option>
           ))}
         </select>
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 px-2 whitespace-nowrap cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showArchived}
+            onChange={(e) => setShowArchived(e.target.checked)}
+          />
+          <span>Show archived</span>
+        </label>
       </div>
 
       {/* Split Workspace: Job List + Inspector */}
@@ -250,7 +291,10 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="font-medium text-sm text-slate-900">{job.title}</div>
+                    <div className="font-medium text-sm text-slate-900">
+                      {job.title}
+                      {job.archived ? ' (Archived)' : ''}
+                    </div>
                     {score !== undefined && (
                       <span
                         className={`font-mono tabular-nums text-xs font-semibold shrink-0 ${
@@ -263,9 +307,15 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                   </div>
                   <div className="text-xs text-slate-500 mt-1">
                     {job.employer} · {job.workArrangement}
+                    {job.searchProfileName ? ` · ${job.searchProfileName}` : ''}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-700">{job.status}</span>
+                    <span className="font-medium text-slate-700">
+                      {job.status}
+                      {job.postingStatus && job.postingStatus !== 'Active'
+                        ? ` · Posting: ${job.postingStatus}`
+                        : ''}
+                    </span>
                     {job.appliedAt && (
                       <span className="font-mono tabular-nums text-slate-400">
                         Applied {job.appliedAt.slice(0, 10)}
@@ -301,6 +351,10 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       {selectedJob.salaryDisclosed && (selectedJob.salaryMin || selectedJob.salaryMax)
                         ? `Disclosed Comp: ${selectedJob.salaryCurrency || 'USD'} ${(selectedJob.salaryMin || 0).toLocaleString()}–${(selectedJob.salaryMax || 0).toLocaleString()}`
                         : 'Compensation: Not disclosed by employer'}
+                      {' · Posting Availability: '}
+                      <span className="font-semibold text-slate-700">
+                        {selectedJob.postingStatus || (selectedJob.isExpired ? 'Expired' : 'Active')}
+                      </span>
                     </div>
                   </div>
 
@@ -340,7 +394,7 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                   </div>
                 )}
 
-                {/* Manual Status & Notes Form */}
+                {/* Manual Status, Recruiter & Notes Form */}
                 <form
                   onSubmit={(e) => void handleSaveTrackerChanges(e)}
                   className="pt-4 border-t border-slate-200 space-y-4"
@@ -388,6 +442,42 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                     </label>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Recruiter Name
+                      <input
+                        type="text"
+                        disabled={isDemoMode || !isSignedIn}
+                        value={draftRecruiterName}
+                        onChange={(e) => setDraftRecruiterName(e.target.value)}
+                        placeholder="e.g. Jordan Lee"
+                        className="mt-1 w-full px-3 py-2 text-sm border border-slate-200 rounded-lg disabled:bg-slate-50"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Recruiter Email
+                      <input
+                        type="email"
+                        disabled={isDemoMode || !isSignedIn}
+                        value={draftRecruiterEmail}
+                        onChange={(e) => setDraftRecruiterEmail(e.target.value)}
+                        placeholder="recruiter@company.com"
+                        className="mt-1 w-full px-3 py-2 text-sm border border-slate-200 rounded-lg disabled:bg-slate-50"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Hiring Manager
+                      <input
+                        type="text"
+                        disabled={isDemoMode || !isSignedIn}
+                        value={draftHiringManager}
+                        onChange={(e) => setDraftHiringManager(e.target.value)}
+                        placeholder="VP / Director name"
+                        className="mt-1 w-full px-3 py-2 text-sm border border-slate-200 rounded-lg disabled:bg-slate-50"
+                      />
+                    </label>
+                  </div>
+
                   <label className="block text-xs font-medium text-slate-700">
                     Application Notes
                     <textarea
@@ -395,19 +485,31 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       disabled={isDemoMode || !isSignedIn}
                       value={draftNotes}
                       onChange={(e) => setDraftNotes(e.target.value)}
-                      placeholder="Recruiter contacts, interview prep notes, or follow-up reminders..."
+                      placeholder="Interview prep notes, compensation discussion, or documented feedback..."
                       className="mt-1 w-full px-3 py-2 text-sm border border-slate-200 rounded-lg disabled:bg-slate-50"
                     />
                   </label>
 
                   {!isDemoMode && isSignedIn && (
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
-                    >
-                      {saving ? 'Updating...' : 'Save Application Record'}
-                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draftArchived}
+                          onChange={(e) => setDraftArchived(e.target.checked)}
+                        />
+                        <Archive className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Archive record</span>
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        {saving ? 'Updating...' : 'Save Application Record'}
+                      </button>
+                    </div>
                   )}
                 </form>
               </section>
@@ -433,18 +535,17 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${evaluating ? 'animate-spin' : ''}`}
                       />
-                      <span>{evaluating ? 'Evaluating...' : 'Evaluate with Gemini'}</span>
+                      <span>{evaluating ? 'Evaluating...' : 'Evaluate with AI'}</span>
                     </button>
                   )}
                 </div>
 
                 {!qa ? (
                   <div className="text-xs text-slate-500 py-4 border-t border-slate-200">
-                    This posting has not been evaluated yet. Click "Evaluate with Gemini" to compute qualification fit, mandatory restriction conflicts, and education analysis.
+                    This posting has not been evaluated yet. Click &ldquo;Evaluate with AI&rdquo; to compute qualification fit, mandatory restriction conflicts, and nuanced education analysis.
                   </div>
                 ) : (
                   <div className="space-y-5 pt-3 border-t border-slate-200">
-                    {/* Score + Conflict Summary */}
                     <div className="flex flex-wrap items-baseline justify-between gap-4">
                       <div>
                         <span className="text-xs text-slate-500">Estimated Match Score</span>
@@ -459,12 +560,10 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                           )}
                           <span
                             className={`text-xs font-semibold ${
-                              qa.eligible ? 'text-emerald-700' : 'text-red-700'
+                              eligibilityLabel(qa.eligibilityStatus, qa.eligible).cls
                             }`}
                           >
-                            {qa.eligible
-                              ? 'Meets mandatory restrictions'
-                              : 'Mandatory restriction conflict'}
+                            {eligibilityLabel(qa.eligibilityStatus, qa.eligible).text}
                           </span>
                         </div>
                       </div>
@@ -489,7 +588,19 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       </div>
                     )}
 
-                    {/* Reasons */}
+                    {qa.potentialConcerns && qa.potentialConcerns.length > 0 && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 space-y-1">
+                        <div className="text-xs font-semibold text-amber-900">
+                          Potential Concerns to Review Manually
+                        </div>
+                        <ul className="list-disc pl-4 text-xs text-amber-800 space-y-1">
+                          {qa.potentialConcerns.map((c, idx) => (
+                            <li key={idx}>{c}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     {qa.reasons.length > 0 && (
                       <div className="space-y-1.5">
                         <div className="text-xs font-semibold text-slate-700">Score Rationale</div>
@@ -501,7 +612,19 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       </div>
                     )}
 
-                    {/* Skills Matrix */}
+                    {qa.evidenceQuotes && qa.evidenceQuotes.length > 0 && (
+                      <div className="space-y-1.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                        <div className="text-xs font-semibold text-slate-700">
+                          Posting Evidence Quotes
+                        </div>
+                        <ul className="list-disc pl-4 text-xs text-slate-600 space-y-1">
+                          {qa.evidenceQuotes.map((q, i) => (
+                            <li key={i}>&ldquo;{q}&rdquo;</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-200 text-xs">
                       <div>
                         <div className="font-semibold text-slate-800 mb-1">Matching Skills</div>
@@ -531,7 +654,6 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Education Analysis */}
                     <div className="pt-3 border-t border-slate-200 text-xs space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-slate-800">
@@ -558,7 +680,6 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       <p className="text-slate-500">{qa.educationAnalysis.rationale}</p>
                     </div>
 
-                    {/* Alternative Careers */}
                     {qa.alternativeCareers.length > 0 && (
                       <div className="pt-3 border-t border-slate-200 text-xs space-y-2">
                         <div className="font-semibold text-slate-800">
@@ -580,7 +701,6 @@ export const ApplicationTrackerView: React.FC<ApplicationTrackerViewProps> = ({
                       </div>
                     )}
 
-                    {/* Manual User Override */}
                     {!isDemoMode && isSignedIn && (
                       <div className="pt-3 border-t border-slate-200 space-y-2">
                         <div className="text-xs font-semibold text-slate-800">

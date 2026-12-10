@@ -65,12 +65,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           </div>
         </div>
         <div className="p-5">
-          <div className="text-xs text-slate-500">Average Response Time</div>
+          <div className="text-xs text-slate-500">Employer Response Rate</div>
           <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-slate-900">
-            {analytics.avgResponseDays !== null ? `${analytics.avgResponseDays} days` : '—'}
+            {analytics.employerResponseRate}%
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Based on {analytics.responseSampleSize} matched responses
+            {analytics.avgResponseDays !== null
+              ? `Avg ${analytics.avgResponseDays}d response (${analytics.responseSampleSize} timed)`
+              : 'No timed responses yet'}
           </div>
         </div>
       </section>
@@ -140,6 +142,65 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 ))}
               </tbody>
             </table>
+          )}
+        </section>
+      </div>
+
+      {/* Career Search Profile Performance & Frequently Requested Skills */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <h3 className="font-display text-base font-semibold text-slate-900">
+            Performance by Search Profile
+          </h3>
+          {analytics.bySearchProfile.length === 0 ? (
+            <p className="text-xs text-slate-500">No search profile runs recorded yet.</p>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-2">Search Profile</th>
+                  <th className="py-2 text-right">Found</th>
+                  <th className="py-2 text-right">Qualified</th>
+                  <th className="py-2 text-right">Applied</th>
+                  <th className="py-2 text-right">Interviews</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {analytics.bySearchProfile.map((row) => (
+                  <tr key={row.profileName}>
+                    <td className="py-2.5 font-medium text-slate-900">{row.profileName}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{row.total}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{row.qualified}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{row.applied}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums text-emerald-700 font-semibold">
+                      {row.interviews}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <h3 className="font-display text-base font-semibold text-slate-900">
+            Frequently Requested Skills Across Target Roles
+          </h3>
+          {analytics.frequentlyRequestedSkills.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              Add or discover job postings to surface recurring skills and requirements.
+            </p>
+          ) : (
+            <ul className="divide-y divide-slate-200 text-xs">
+              {analytics.frequentlyRequestedSkills.map((item) => (
+                <li key={item.skill} className="py-2 flex items-center justify-between gap-4">
+                  <span className="text-slate-800 truncate">{item.skill}</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {item.count}x
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
       </div>
@@ -228,6 +289,16 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Factual Observation vs Hypothesis Disclosure */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 text-xs text-slate-600 space-y-1.5">
+        <h3 className="font-display text-sm font-semibold text-slate-900">
+          Analytical Integrity: Observed Data vs. Hypotheses
+        </h3>
+        <p>
+          All conversion counts, response times, salary midpoints, and skill frequencies reflect exclusively your recorded applications, parsed job postings, and linked recruitment emails. ApplyAIN never guesses or fabricates employer rejection reasons unless an explicit reason appears in an analyzed recruitment email.
+        </p>
+      </section>
     </div>
   );
 };

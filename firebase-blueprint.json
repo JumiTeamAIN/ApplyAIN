@@ -2,7 +2,7 @@
   "entities": {
     "UserAccount": {
       "title": "UserAccount",
-      "description": "Private user account settings, application goals, and data retention controls.",
+      "description": "Private user account settings, application goals, Gmail sync status, and data retention controls.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -12,6 +12,10 @@
         "weeklyGoal": { "type": "integer" },
         "emailRetentionDays": { "type": "integer" },
         "gmailConnected": { "type": "boolean" },
+        "gmailEmail": { "type": "string", "maxLength": 320 },
+        "gmailLabel": { "type": "string", "maxLength": 120 },
+        "gmailSyncFrequencyHours": { "type": "integer" },
+        "gmailLastSyncedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -30,7 +34,11 @@
         "resumeFileName": { "type": "string", "maxLength": 255 },
         "resumeMimeType": { "type": "string", "maxLength": 120 },
         "resumeStorageKey": { "type": "string", "maxLength": 255 },
+        "resumeStorageProvider": { "type": "string", "enum": ["firebase_storage", "firestore_blob", "none"] },
+        "resumeSizeBytes": { "type": "integer" },
         "resumeUploadedAt": { "type": "string", "maxLength": 64 },
+        "extractionStatus": { "type": "string", "enum": ["idle", "extracting", "completed", "failed"] },
+        "extractionError": { "type": "string", "maxLength": 500 },
         "verificationStatus": { "type": "string", "enum": ["unverified", "verified"] },
         "verifiedAt": { "type": "string", "maxLength": 64 },
         "employmentHistory": { "type": "array" },
@@ -47,9 +55,26 @@
       },
       "required": ["ownerId", "verificationStatus", "employmentHistory", "education", "certifications", "technicalSkills", "transferableSkills", "leadershipExperience", "accomplishments", "projects", "resumeVersions", "createdAt", "updatedAt"]
     },
+    "ResumeBlob": {
+      "title": "ResumeBlob",
+      "description": "Private persistent base64 chunk fallback when Cloud Storage bucket requires console initialization.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storageKey": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "chunkIndex": { "type": "integer" },
+        "totalChunks": { "type": "integer" },
+        "dataBase64": { "type": "string", "maxLength": 750000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "storageKey", "fileName", "mimeType", "sizeBytes", "chunkIndex", "totalChunks", "dataBase64", "createdAt"]
+    },
     "CareerPreferences": {
       "title": "CareerPreferences",
-      "description": "Candidate career preferences and mandatory/preferred/flexible restrictions.",
+      "description": "Default candidate career preferences and mandatory/preferred/flexible restrictions.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -58,6 +83,67 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "preferences", "createdAt", "updatedAt"]
+    },
+    "SearchProfile": {
+      "title": "SearchProfile",
+      "description": "Independent career search profile with its own preferences, restrictions, and discovery priority.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "autoDiscover": { "type": "boolean" },
+        "preferences": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "enabled", "priority", "autoDiscover", "preferences", "createdAt", "updatedAt"]
+    },
+    "DiscoverySchedule": {
+      "title": "DiscoverySchedule",
+      "description": "User configuration for scheduled automatic job discovery.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly"] },
+        "preferredTime": { "type": "string", "maxLength": 16 },
+        "timeZone": { "type": "string", "maxLength": 80 },
+        "maxLeadsPerSearch": { "type": "integer" },
+        "minQualificationThreshold": { "type": "integer" },
+        "activeSearchProfileIds": { "type": "array" },
+        "notificationsEnabled": { "type": "boolean" },
+        "schedulerProvisioned": { "type": "boolean" },
+        "lastRunAt": { "type": "string", "maxLength": 64 },
+        "nextRunAt": { "type": "string", "maxLength": 64 },
+        "lastRunStatus": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "enabled", "frequency", "preferredTime", "timeZone", "maxLeadsPerSearch", "minQualificationThreshold", "activeSearchProfileIds", "notificationsEnabled", "schedulerProvisioned", "createdAt", "updatedAt"]
+    },
+    "DiscoveryRun": {
+      "title": "DiscoveryRun",
+      "description": "Execution summary of a proactive or scheduled job discovery run.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trigger": { "type": "string", "enum": ["manual", "find_more", "scheduled"] },
+        "searchProfileId": { "type": "string", "maxLength": 128 },
+        "searchProfileName": { "type": "string", "maxLength": 120 },
+        "queriesExecuted": { "type": "array" },
+        "sourcesUsed": { "type": "array" },
+        "discoveredCount": { "type": "integer" },
+        "qualifiedCount": { "type": "integer" },
+        "reviewRequiredCount": { "type": "integer" },
+        "duplicateExcludedCount": { "type": "integer" },
+        "restrictionExcludedCount": { "type": "integer" },
+        "expiredCount": { "type": "integer" },
+        "sourceFailureCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "trigger", "queriesExecuted", "sourcesUsed", "discoveredCount", "qualifiedCount", "reviewRequiredCount", "duplicateExcludedCount", "restrictionExcludedCount", "expiredCount", "sourceFailureCount", "createdAt"]
     },
     "JobRecord": {
       "title": "JobRecord",
@@ -69,6 +155,7 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "location": { "type": "string", "maxLength": 180 },
         "workArrangement": { "type": "string", "enum": ["Remote", "Hybrid", "On-site", "Unspecified"] },
+        "employmentType": { "type": "string", "maxLength": 64 },
         "salaryDisclosed": { "type": "boolean" },
         "salaryMin": { "type": "number" },
         "salaryMax": { "type": "number" },
@@ -77,13 +164,21 @@
         "requiredQualifications": { "type": "array" },
         "preferredQualifications": { "type": "array" },
         "educationRequirements": { "type": "string", "maxLength": 1000 },
-        "educationCategory": { "type": "string", "enum": ["mandatory", "preferred", "equivalent_experience", "unspecified"] },
+        "educationCategory": { "type": "string", "enum": ["mandatory", "preferred", "equivalent_experience", "unspecified", "ambiguous"] },
+        "postingUrl": { "type": "string", "maxLength": 2048 },
         "applicationUrl": { "type": "string", "maxLength": 2048 },
         "originalSource": { "type": "string", "maxLength": 160 },
+        "additionalSources": { "type": "array" },
         "requisitionId": { "type": "string", "maxLength": 80 },
+        "postingDate": { "type": "string", "maxLength": 64 },
         "dateDiscovered": { "type": "string", "maxLength": 64 },
         "dateLastVerified": { "type": "string", "maxLength": 64 },
+        "postingStatus": { "type": "string", "enum": ["Active", "Expired", "Closed", "Unverified"] },
+        "verificationNote": { "type": "string", "maxLength": 500 },
         "isDuplicate": { "type": "boolean" },
+        "duplicateOfJobId": { "type": "string", "maxLength": 128 },
+        "isRepost": { "type": "boolean" },
+        "repostedFromJobId": { "type": "string", "maxLength": 128 },
         "isExpired": { "type": "boolean" },
         "status": {
           "type": "string",
@@ -104,8 +199,14 @@
             "Position closed"
           ]
         },
+        "searchProfileId": { "type": "string", "maxLength": 128 },
+        "searchProfileName": { "type": "string", "maxLength": 120 },
         "appliedAt": { "type": "string", "maxLength": 64 },
         "resumeVersionUsed": { "type": "string", "maxLength": 120 },
+        "recruiterName": { "type": "string", "maxLength": 120 },
+        "recruiterEmail": { "type": "string", "maxLength": 320 },
+        "hiringManager": { "type": "string", "maxLength": 120 },
+        "archived": { "type": "boolean" },
         "notes": { "type": "string", "maxLength": 4000 },
         "qualificationAnalysis": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -115,7 +216,7 @@
     },
     "JobActivity": {
       "title": "JobActivity",
-      "description": "Chronological activity history entry for a tracked job application.",
+      "description": "Chronological activity history for a tracked job application.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -124,7 +225,7 @@
         "fromStatus": { "type": "string", "maxLength": 64 },
         "toStatus": { "type": "string", "maxLength": 64 },
         "summary": { "type": "string", "maxLength": 500 },
-        "actor": { "type": "string", "enum": ["user", "email_automation", "ai_engine"] },
+        "actor": { "type": "string", "enum": ["user", "email_automation", "ai_engine", "discovery_engine"] },
         "reversible": { "type": "boolean" },
         "reversed": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -137,6 +238,8 @@
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gmailMessageId": { "type": "string", "maxLength": 200 },
+        "gmailThreadId": { "type": "string", "maxLength": 200 },
         "subject": { "type": "string", "minLength": 1, "maxLength": 300 },
         "senderEmail": { "type": "string", "maxLength": 320 },
         "employerGuess": { "type": "string", "maxLength": 180 },
@@ -150,6 +253,7 @@
             "interview_invitation",
             "assessment_request",
             "additional_info_request",
+            "status_update",
             "offer",
             "position_closed",
             "ambiguous"
@@ -188,15 +292,31 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "User account preferences and privacy retention settings."
+      "description": "User account preferences, Gmail sync state, and privacy retention settings."
     },
     "/users/{userId}/profile/{profileId}": {
       "schema": { "$ref": "#/entities/CandidateProfile" },
       "description": "Verified candidate profile and resume metadata."
     },
+    "/users/{userId}/resumeBlobs/{blobId}": {
+      "schema": { "$ref": "#/entities/ResumeBlob" },
+      "description": "Owner-isolated persistent resume document chunks when Cloud Storage fallback is used."
+    },
     "/users/{userId}/preferences/{prefId}": {
       "schema": { "$ref": "#/entities/CareerPreferences" },
-      "description": "Candidate career preferences and required/preferred/flexible restrictions."
+      "description": "Default candidate career preferences and required/preferred/flexible restrictions."
+    },
+    "/users/{userId}/searchProfiles/{searchProfileId}": {
+      "schema": { "$ref": "#/entities/SearchProfile" },
+      "description": "Multiple independent career search profiles per user."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/DiscoverySchedule" },
+      "description": "Scheduled automatic discovery preferences per user."
+    },
+    "/users/{userId}/discoveryRuns/{runId}": {
+      "schema": { "$ref": "#/entities/DiscoveryRun" },
+      "description": "History and metrics of proactive and scheduled discovery runs."
     },
     "/users/{userId}/jobs/{jobId}": {
       "schema": { "$ref": "#/entities/JobRecord" },

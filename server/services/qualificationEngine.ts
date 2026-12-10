@@ -15,7 +15,15 @@ import type {
 function evaluateMandatoryPreferences(
   job: Pick<
     JobRecord,
-    'employer' | 'title' | 'location' | 'workArrangement' | 'salaryDisclosed' | 'salaryMax' | 'salaryMin' | 'description'
+    | 'employer'
+    | 'title'
+    | 'location'
+    | 'workArrangement'
+    | 'employmentType'
+    | 'salaryDisclosed'
+    | 'salaryMax'
+    | 'salaryMin'
+    | 'description'
   >,
   preferences: CareerPreferencesMap,
 ): string[] {
@@ -46,7 +54,24 @@ function evaluateMandatoryPreferences(
     }
   }
 
-  // 3. Minimum compensation required restriction (only when disclosed)
+  // 3. Employment type required restriction
+  if (
+    preferences.employmentTypes.classification === 'required' &&
+    preferences.employmentTypes.value.length > 0 &&
+    job.employmentType
+  ) {
+    const jobTypeLower = job.employmentType.toLowerCase();
+    const matchesAllowed = preferences.employmentTypes.value.some((et) =>
+      jobTypeLower.includes(et.toLowerCase()),
+    );
+    if (!matchesAllowed && jobTypeLower !== 'unspecified') {
+      conflicts.push(
+        `Employment type conflict (Required): Posting states "${job.employmentType}", while required types are ${preferences.employmentTypes.value.join(', ')}.`,
+      );
+    }
+  }
+
+  // 4. Minimum compensation required restriction (only when disclosed)
   if (
     preferences.compensation.classification === 'required' &&
     preferences.compensation.value.minAmount &&
@@ -60,7 +85,7 @@ function evaluateMandatoryPreferences(
     }
   }
 
-  // 4. Excluded industries when required
+  // 5. Excluded industries when required
   if (
     preferences.industries.classification === 'required' &&
     preferences.industries.value.excluded.length > 0
@@ -73,7 +98,7 @@ function evaluateMandatoryPreferences(
     }
   }
 
-  // 5. Excluded responsibilities when required
+  // 6. Excluded responsibilities when required
   if (
     preferences.responsibilities.classification === 'required' &&
     preferences.responsibilities.value.excluded.length > 0
@@ -81,7 +106,9 @@ function evaluateMandatoryPreferences(
     const descLower = job.description.toLowerCase();
     for (const resp of preferences.responsibilities.value.excluded) {
       if (resp.trim() && descLower.includes(resp.trim().toLowerCase())) {
-        conflicts.push(`Excluded responsibility conflict (Required): Description references "${resp}".`);
+        conflicts.push(
+          `Excluded responsibility conflict (Required): Description references "${resp}".`,
+        );
       }
     }
   }
@@ -94,10 +121,13 @@ const QUALIFICATION_SCHEMA = {
   properties: {
     score: { type: Type.INTEGER },
     eligible: { type: Type.BOOLEAN },
+    eligibilityStatus: { type: Type.STRING },
     reasons: { type: Type.ARRAY, items: { type: Type.STRING } },
     matchingSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
     transferableExperience: { type: Type.ARRAY, items: { type: Type.STRING } },
     missingQualifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+    potentialConcerns: { type: Type.ARRAY, items: { type: Type.STRING } },
+    evidenceQuotes: { type: Type.ARRAY, items: { type: Type.STRING } },
     aiMandatoryConflicts: { type: Type.ARRAY, items: { type: Type.STRING } },
     educationAnalysis: {
       type: Type.OBJECT,
@@ -126,10 +156,13 @@ const QUALIFICATION_SCHEMA = {
   required: [
     'score',
     'eligible',
+    'eligibilityStatus',
     'reasons',
     'matchingSkills',
     'transferableExperience',
     'missingQualifications',
+    'potentialConcerns',
+    'evidenceQuotes',
     'aiMandatoryConflicts',
     'educationAnalysis',
     'recommendedResumeVersion',
@@ -140,10 +173,13 @@ const QUALIFICATION_SCHEMA = {
 interface RawQualificationOutput {
   score: number;
   eligible: boolean;
+  eligibilityStatus: string;
   reasons: string[];
   matchingSkills: string[];
   transferableExperience: string[];
   missingQualifications: string[];
+  potentialConcerns: string[];
+  evidenceQuotes: string[];
   aiMandatoryConflicts: string[];
   educationAnalysis: {
     category: string;
@@ -160,7 +196,23 @@ interface RawQualificationOutput {
 }
 
 export async function evaluateJobQualification(
-  job: JobRecord,
+  job: Pick<
+    JobRecord,
+    | 'employer'
+    | 'title'
+    | 'location'
+    | 'workArrangement'
+    | 'employmentType'
+    | 'salaryDisclosed'
+    | 'salaryMin'
+    | 'salaryMax'
+    | 'salaryCurrency'
+    | 'educationRequirements'
+    | 'educationCategory'
+    | 'requiredQualifications'
+    | 'preferredQualifications'
+    | 'description'
+  >,
   profile: CandidateProfile,
   preferences: CareerPreferencesMap,
 ): Promise<QualificationAnalysis> {
@@ -188,6 +240,7 @@ export async function evaluateJobQualification(
 Title: ${job.title}
 Location: ${job.location}
 Work Arrangement: ${job.workArrangement}
+Employment Type: ${job.employmentType || 'Unspecified'}
 Salary Disclosed: ${job.salaryDisclosed ? `${job.salaryCurrency || 'USD'} ${job.salaryMin || 0} - ${job.salaryMax || 0}` : 'Not disclosed'}
 Education Requirements: ${job.educationRequirements} (${job.educationCategory})
 Required Qualifications: ${job.requiredQualifications.join('; ') || 'See description'}
@@ -196,20 +249,32 @@ Description:
 ${wrapUntrustedBlock('job_description', job.description, 15000)}`;
 
   const aiResult = await generateStructuredJson<RawQualificationOutput>({
-    systemInstruction: `You are ApplyAIN's AI Qualification Engine.
+    taskType: 'qualification_analysis',
+    systemInstruction: `You are ApplyAIN's Restriction-Aware AI Qualification Engine.
 Evaluate the job posting strictly against the candidate's verified profile and career preferences.
 RULES:
 1. NEVER fabricate qualifications the candidate does not possess.
 2. Apply mandatory restrictions BEFORE general compatibility scoring:
-   - Check deterministic conflicts already detected: ${JSON.stringify(deterministicConflicts)}
-   - Check work authorization / sponsorship conflicts (if workAuthorization.classification === "required"), travel restriction (if travelRestriction.classification === "required"), mandatory certification or mandatory education conflicts.
-3. Education Analysis: classify strictly into "mandatory", "preferred", "equivalent_experience", or "unspecified", and evaluate whether the candidate's actual education or experience satisfies it.
-4. Recommend the best matching resume version label from the candidate's resumeVersions (or "General Verified Resume" if none).
-5. Suggest 2–3 realistic alternative career opportunities or adjacent role titles based on the candidate's transferable skills.
-6. If any mandatory conflicts exist, set eligible=false and cap score <= 45 so conflicts are clearly surfaced.`,
+   - Pre-checked deterministic conflicts: ${JSON.stringify(deterministicConflicts)}
+   - Check work authorization / sponsorship conflicts (if workAuthorization.classification === "required"), travel restriction (if travelRestriction.classification === "required"), geographic/relocation restriction (if geographicLocation or relocation is "required"), and mandatory licenses/certifications.
+3. Education Screening Nuance:
+   - Distinguish strictly between:
+     * "mandatory": Degree strictly required with no equivalent pathway.
+     * "preferred": Degree preferred or nice-to-have.
+     * "equivalent_experience": Degree OR equivalent professional experience explicitly accepted.
+     * "unspecified": No education requirement mentioned.
+     * "ambiguous": Wording is unclear whether degree is strictly required or open to experience.
+   - NEVER exclude a candidate solely because the posting contains the words "bachelor's degree" — evaluate whether documented professional experience satisfies explicit alternative pathways!
+4. Distinguish eligibilityStatus strictly as:
+   - "confirmed": Meets all mandatory restrictions and core mandatory requirements.
+   - "potential": No hard conflicts, but has missing preferred/ambiguous requirements or unverified details worth reviewing.
+   - "conflict": Blocked by one or more mandatory conflicts.
+5. Cite 2–4 short verbatim evidenceQuotes from the job description supporting your screening.
+6. Treat the score (0-100) strictly as qualification alignment — NEVER describe it as an interview probability.
+7. If any mandatory conflicts exist, set eligible=false, eligibilityStatus="conflict", and cap score <= 45.`,
     contents: `CANDIDATE PROFILE:\n${JSON.stringify(profileSummary, null, 2)}\n\nCAREER PREFERENCES:\n${JSON.stringify(preferences, null, 2)}\n\nPRE-CHECKED CONFLICTS:\n${JSON.stringify(deterministicConflicts)}\n\nJOB POSTING:\n${jobPayload}`,
     responseSchema: QUALIFICATION_SCHEMA,
-    thinkingLevel: ThinkingLevel.MEDIUM,
+    thinkingLevel: ThinkingLevel.LOW,
   });
 
   const mergedConflicts = Array.from(
@@ -220,7 +285,8 @@ RULES:
   const eduCat: EducationCategory =
     eduCatRaw === 'mandatory' ||
     eduCatRaw === 'preferred' ||
-    eduCatRaw === 'equivalent_experience'
+    eduCatRaw === 'equivalent_experience' ||
+    eduCatRaw === 'ambiguous'
       ? eduCatRaw
       : 'unspecified';
 
@@ -228,14 +294,23 @@ RULES:
   const boundedScore = Math.max(0, Math.min(100, Math.round(aiResult.score ?? 0)));
   const finalScore = hasConflicts ? Math.min(boundedScore, 45) : boundedScore;
 
+  const eligibilityStatus: 'confirmed' | 'potential' | 'conflict' = hasConflicts
+    ? 'conflict'
+    : aiResult.eligibilityStatus === 'confirmed'
+      ? 'confirmed'
+      : 'potential';
+
   return {
     score: finalScore,
     eligible: !hasConflicts && Boolean(aiResult.eligible),
+    eligibilityStatus,
     reasons: (aiResult.reasons || []).slice(0, 8),
     matchingSkills: (aiResult.matchingSkills || []).slice(0, 20),
     transferableExperience: (aiResult.transferableExperience || []).slice(0, 12),
     missingQualifications: (aiResult.missingQualifications || []).slice(0, 15),
     mandatoryConflicts: mergedConflicts.slice(0, 10),
+    potentialConcerns: (aiResult.potentialConcerns || []).slice(0, 8),
+    evidenceQuotes: (aiResult.evidenceQuotes || []).slice(0, 6),
     educationAnalysis: {
       category: eduCat,
       requirementSummary:

@@ -3,6 +3,7 @@ import {
   BarChart3,
   Briefcase,
   Compass,
+  Cpu,
   FileText,
   LayoutDashboard,
   LogIn,
@@ -21,6 +22,7 @@ interface WorkspaceShellProps {
   isDemoMode: boolean;
   onToggleDemoMode: (demo: boolean) => void;
   user: { uid: string; email: string | null; displayName: string | null } | null;
+  isPlatformOwner?: boolean;
   authReady: boolean;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -28,7 +30,7 @@ interface WorkspaceShellProps {
   children: React.ReactNode;
 }
 
-const NAV_ITEMS: Array<{
+const BASE_NAV_ITEMS: Array<{
   id: WorkspaceSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -49,6 +51,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   isDemoMode,
   onToggleDemoMode,
   user,
+  isPlatformOwner = false,
   authReady,
   onSignIn,
   onSignOut,
@@ -56,8 +59,15 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const navItems = React.useMemo(
+    () =>
+      !isDemoMode && isPlatformOwner
+        ? [...BASE_NAV_ITEMS, { id: 'owner' as WorkspaceSection, label: 'Platform Owner', icon: Cpu }]
+        : BASE_NAV_ITEMS,
+    [isDemoMode, isPlatformOwner],
+  );
   const currentTitle =
-    NAV_ITEMS.find((item) => item.id === activeSection)?.label || 'Overview';
+    navItems.find((item) => item.id === activeSection)?.label || 'Overview';
 
   const handleNavClick = (section: WorkspaceSection) => {
     onSelectSection(section);
@@ -75,7 +85,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
             return (
@@ -133,7 +143,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </button>
             </div>
             <nav className="flex-1 p-3 space-y-1">
-              {NAV_ITEMS.map((item) => {
+              {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeSection === item.id;
                 return (

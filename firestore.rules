@@ -54,7 +54,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'dailyGoal', 'weeklyGoal',
-          'emailRetentionDays', 'gmailConnected', 'createdAt', 'updatedAt'
+          'emailRetentionDays', 'gmailConnected', 'gmailEmail', 'gmailLabel',
+          'gmailSyncFrequencyHours', 'gmailLastSyncedAt', 'createdAt', 'updatedAt'
         ])
         && data.uid == userId
         && isValidId(data.uid)
@@ -64,6 +65,10 @@ service cloud.firestore {
         && data.weeklyGoal is int && data.weeklyGoal >= 1 && data.weeklyGoal <= 500
         && data.emailRetentionDays is int && data.emailRetentionDays >= 7 && data.emailRetentionDays <= 365
         && data.gmailConnected is bool
+        && (!('gmailEmail' in data) || isBoundedString(data.gmailEmail, 0, 320))
+        && (!('gmailLabel' in data) || isBoundedString(data.gmailLabel, 0, 120))
+        && (!('gmailSyncFrequencyHours' in data) || (data.gmailSyncFrequencyHours is int && data.gmailSyncFrequencyHours >= 1 && data.gmailSyncFrequencyHours <= 168))
+        && (!('gmailLastSyncedAt' in data) || isBoundedString(data.gmailLastSyncedAt, 0, 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -77,7 +82,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'fullName', 'headline', 'location', 'summary',
-          'resumeFileName', 'resumeMimeType', 'resumeStorageKey', 'resumeUploadedAt',
+          'resumeFileName', 'resumeMimeType', 'resumeStorageKey',
+          'resumeStorageProvider', 'resumeSizeBytes', 'resumeUploadedAt',
+          'extractionStatus', 'extractionError',
           'verificationStatus', 'verifiedAt', 'employmentHistory', 'education',
           'certifications', 'technicalSkills', 'transferableSkills',
           'leadershipExperience', 'accomplishments', 'projects',
@@ -92,7 +99,11 @@ service cloud.firestore {
         && (!('resumeFileName' in data) || isBoundedString(data.resumeFileName, 0, 255))
         && (!('resumeMimeType' in data) || isBoundedString(data.resumeMimeType, 0, 120))
         && (!('resumeStorageKey' in data) || isBoundedString(data.resumeStorageKey, 0, 255))
+        && (!('resumeStorageProvider' in data) || data.resumeStorageProvider in ['firebase_storage', 'firestore_blob', 'none'])
+        && (!('resumeSizeBytes' in data) || (data.resumeSizeBytes is int && data.resumeSizeBytes >= 0 && data.resumeSizeBytes <= 8388608))
         && (!('resumeUploadedAt' in data) || isBoundedString(data.resumeUploadedAt, 0, 64))
+        && (!('extractionStatus' in data) || data.extractionStatus in ['idle', 'extracting', 'completed', 'failed'])
+        && (!('extractionError' in data) || isBoundedString(data.extractionError, 0, 500))
         && data.verificationStatus in ['unverified', 'verified']
         && (!('verifiedAt' in data) || isBoundedString(data.verifiedAt, 0, 64))
         && isValidObjectList(data.employmentHistory, 30)
@@ -108,6 +119,30 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidResumeBlob(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'storageKey', 'fileName', 'mimeType',
+          'sizeBytes', 'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'storageKey', 'fileName', 'mimeType',
+          'sizeBytes', 'chunkIndex', 'totalChunks', 'dataBase64', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedString(data.storageKey, 1, 255)
+        && isBoundedString(data.fileName, 1, 255)
+        && data.mimeType in [
+          'application/pdf',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ]
+        && data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 8388608
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 30
+        && data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 30
+        && isBoundedString(data.dataBase64, 1, 750000)
+        && data.createdAt is timestamp;
+    }
+
     function isValidCareerPreferences(data, userId) {
       return data.keys().hasAll(['ownerId', 'preferences', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'preferences', 'createdAt', 'updatedAt'])
@@ -117,6 +152,87 @@ service cloud.firestore {
         && data.preferences.keys().size() <= 30
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSearchProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'enabled', 'priority', 'autoDiscover',
+          'preferences', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'enabled', 'priority', 'autoDiscover',
+          'preferences', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isBoundedString(data.name, 1, 120)
+        && data.enabled is bool
+        && data.priority in ['high', 'medium', 'low']
+        && data.autoDiscover is bool
+        && data.preferences is map
+        && data.preferences.keys().size() <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiscoverySchedule(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'enabled', 'frequency', 'preferredTime', 'timeZone',
+          'maxLeadsPerSearch', 'minQualificationThreshold', 'activeSearchProfileIds',
+          'notificationsEnabled', 'schedulerProvisioned', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'enabled', 'frequency', 'preferredTime', 'timeZone',
+          'maxLeadsPerSearch', 'minQualificationThreshold', 'activeSearchProfileIds',
+          'notificationsEnabled', 'schedulerProvisioned', 'lastRunAt', 'nextRunAt',
+          'lastRunStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.enabled is bool
+        && data.frequency in ['daily', 'weekdays', 'weekly']
+        && isBoundedString(data.preferredTime, 1, 16)
+        && isBoundedString(data.timeZone, 1, 80)
+        && data.maxLeadsPerSearch is int && data.maxLeadsPerSearch >= 1 && data.maxLeadsPerSearch <= 30
+        && data.minQualificationThreshold is int && data.minQualificationThreshold >= 0 && data.minQualificationThreshold <= 100
+        && isValidStringList(data.activeSearchProfileIds, 20)
+        && data.notificationsEnabled is bool
+        && data.schedulerProvisioned is bool
+        && (!('lastRunAt' in data) || isBoundedString(data.lastRunAt, 0, 64))
+        && (!('nextRunAt' in data) || isBoundedString(data.nextRunAt, 0, 64))
+        && (!('lastRunStatus' in data) || isBoundedString(data.lastRunStatus, 0, 240))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiscoveryRun(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'trigger', 'queriesExecuted', 'sourcesUsed',
+          'discoveredCount', 'qualifiedCount', 'reviewRequiredCount',
+          'duplicateExcludedCount', 'restrictionExcludedCount',
+          'expiredCount', 'sourceFailureCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'trigger', 'searchProfileId', 'searchProfileName',
+          'queriesExecuted', 'sourcesUsed', 'discoveredCount', 'qualifiedCount',
+          'reviewRequiredCount', 'duplicateExcludedCount', 'restrictionExcludedCount',
+          'expiredCount', 'sourceFailureCount', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.trigger in ['manual', 'find_more', 'scheduled']
+        && (!('searchProfileId' in data) || isBoundedString(data.searchProfileId, 0, 128))
+        && (!('searchProfileName' in data) || isBoundedString(data.searchProfileName, 0, 120))
+        && isValidStringList(data.queriesExecuted, 25)
+        && isValidStringList(data.sourcesUsed, 30)
+        && data.discoveredCount is int && data.discoveredCount >= 0 && data.discoveredCount <= 500
+        && data.qualifiedCount is int && data.qualifiedCount >= 0 && data.qualifiedCount <= 500
+        && data.reviewRequiredCount is int && data.reviewRequiredCount >= 0 && data.reviewRequiredCount <= 500
+        && data.duplicateExcludedCount is int && data.duplicateExcludedCount >= 0 && data.duplicateExcludedCount <= 500
+        && data.restrictionExcludedCount is int && data.restrictionExcludedCount >= 0 && data.restrictionExcludedCount <= 500
+        && data.expiredCount is int && data.expiredCount >= 0 && data.expiredCount <= 500
+        && data.sourceFailureCount is int && data.sourceFailureCount >= 0 && data.sourceFailureCount <= 500
+        && data.createdAt is timestamp;
     }
 
     function isValidJobStatus(status) {
@@ -147,13 +263,16 @@ service cloud.firestore {
           'isDuplicate', 'isExpired', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'employer', 'title', 'location', 'workArrangement',
+          'ownerId', 'employer', 'title', 'location', 'workArrangement', 'employmentType',
           'salaryDisclosed', 'salaryMin', 'salaryMax', 'salaryCurrency',
           'description', 'requiredQualifications', 'preferredQualifications',
-          'educationRequirements', 'educationCategory', 'applicationUrl',
-          'originalSource', 'requisitionId', 'dateDiscovered', 'dateLastVerified',
-          'isDuplicate', 'duplicateOfJobId', 'isExpired', 'status',
-          'appliedAt', 'resumeVersionUsed', 'notes', 'qualificationAnalysis',
+          'educationRequirements', 'educationCategory', 'postingUrl', 'applicationUrl',
+          'originalSource', 'additionalSources', 'requisitionId', 'postingDate',
+          'dateDiscovered', 'dateLastVerified', 'postingStatus', 'verificationNote',
+          'isDuplicate', 'duplicateOfJobId', 'isRepost', 'repostedFromJobId',
+          'isExpired', 'status', 'searchProfileId', 'searchProfileName',
+          'appliedAt', 'resumeVersionUsed', 'recruiterName', 'recruiterEmail',
+          'hiringManager', 'archived', 'notes', 'qualificationAnalysis',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
@@ -162,6 +281,7 @@ service cloud.firestore {
         && isBoundedString(data.title, 1, 200)
         && isBoundedString(data.location, 0, 180)
         && data.workArrangement in ['Remote', 'Hybrid', 'On-site', 'Unspecified']
+        && (!('employmentType' in data) || isBoundedString(data.employmentType, 0, 64))
         && data.salaryDisclosed is bool
         && (!('salaryMin' in data) || (data.salaryMin is number && data.salaryMin >= 0 && data.salaryMin <= 10000000))
         && (!('salaryMax' in data) || (data.salaryMax is number && data.salaryMax >= 0 && data.salaryMax <= 10000000))
@@ -170,18 +290,31 @@ service cloud.firestore {
         && isValidStringList(data.requiredQualifications, 40)
         && isValidStringList(data.preferredQualifications, 40)
         && isBoundedString(data.educationRequirements, 0, 1000)
-        && data.educationCategory in ['mandatory', 'preferred', 'equivalent_experience', 'unspecified']
+        && data.educationCategory in ['mandatory', 'preferred', 'equivalent_experience', 'unspecified', 'ambiguous']
+        && (!('postingUrl' in data) || isBoundedString(data.postingUrl, 0, 2048))
         && isBoundedString(data.applicationUrl, 0, 2048)
         && isBoundedString(data.originalSource, 1, 160)
+        && (!('additionalSources' in data) || isValidStringList(data.additionalSources, 25))
         && (!('requisitionId' in data) || isBoundedString(data.requisitionId, 0, 80))
+        && (!('postingDate' in data) || isBoundedString(data.postingDate, 0, 64))
         && isBoundedString(data.dateDiscovered, 1, 64)
         && isBoundedString(data.dateLastVerified, 1, 64)
+        && (!('postingStatus' in data) || data.postingStatus in ['Active', 'Expired', 'Closed', 'Unverified'])
+        && (!('verificationNote' in data) || isBoundedString(data.verificationNote, 0, 500))
         && data.isDuplicate is bool
         && (!('duplicateOfJobId' in data) || isBoundedString(data.duplicateOfJobId, 0, 128))
+        && (!('isRepost' in data) || data.isRepost is bool)
+        && (!('repostedFromJobId' in data) || isBoundedString(data.repostedFromJobId, 0, 128))
         && data.isExpired is bool
         && isValidJobStatus(data.status)
+        && (!('searchProfileId' in data) || isBoundedString(data.searchProfileId, 0, 128))
+        && (!('searchProfileName' in data) || isBoundedString(data.searchProfileName, 0, 120))
         && (!('appliedAt' in data) || isBoundedString(data.appliedAt, 0, 64))
         && (!('resumeVersionUsed' in data) || isBoundedString(data.resumeVersionUsed, 0, 120))
+        && (!('recruiterName' in data) || isBoundedString(data.recruiterName, 0, 120))
+        && (!('recruiterEmail' in data) || isBoundedString(data.recruiterEmail, 0, 320))
+        && (!('hiringManager' in data) || isBoundedString(data.hiringManager, 0, 120))
+        && (!('archived' in data) || data.archived is bool)
         && (!('notes' in data) || isBoundedString(data.notes, 0, 4000))
         && (!('qualificationAnalysis' in data) || (data.qualificationAnalysis is map && data.qualificationAnalysis.keys().size() <= 30))
         && data.createdAt is timestamp
@@ -205,7 +338,7 @@ service cloud.firestore {
         && (!('fromStatus' in data) || isBoundedString(data.fromStatus, 0, 64))
         && (!('toStatus' in data) || isBoundedString(data.toStatus, 0, 64))
         && isBoundedString(data.summary, 1, 500)
-        && data.actor in ['user', 'email_automation', 'ai_engine']
+        && data.actor in ['user', 'email_automation', 'ai_engine', 'discovery_engine']
         && data.reversible is bool
         && data.reversed is bool
         && data.createdAt is timestamp;
@@ -218,13 +351,15 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'subject', 'senderEmail', 'employerGuess', 'receivedAt',
-          'bodyExcerpt', 'classification', 'confidence', 'matchedJobId',
-          'matchConfidence', 'matchEvidence', 'statusAction',
+          'ownerId', 'gmailMessageId', 'gmailThreadId', 'subject', 'senderEmail',
+          'employerGuess', 'receivedAt', 'bodyExcerpt', 'classification', 'confidence',
+          'matchedJobId', 'matchConfidence', 'matchEvidence', 'statusAction',
           'appliedFromStatus', 'appliedToStatus', 'createdAt', 'updatedAt'
         ])
         && data.ownerId == userId
         && isValidId(data.ownerId)
+        && (!('gmailMessageId' in data) || isBoundedString(data.gmailMessageId, 0, 200))
+        && (!('gmailThreadId' in data) || isBoundedString(data.gmailThreadId, 0, 200))
         && isBoundedString(data.subject, 1, 300)
         && isBoundedString(data.senderEmail, 3, 320)
         && (!('employerGuess' in data) || isBoundedString(data.employerGuess, 0, 180))
@@ -236,6 +371,7 @@ service cloud.firestore {
           'interview_invitation',
           'assessment_request',
           'additional_info_request',
+          'status_update',
           'offer',
           'position_closed',
           'ambiguous'
@@ -280,7 +416,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'dailyGoal', 'weeklyGoal', 'emailRetentionDays',
-          'gmailConnected', 'updatedAt'
+          'gmailConnected', 'gmailEmail', 'gmailLabel',
+          'gmailSyncFrequencyHours', 'gmailLastSyncedAt', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);
 
@@ -302,13 +439,28 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'headline', 'location', 'summary',
-            'resumeFileName', 'resumeMimeType', 'resumeStorageKey', 'resumeUploadedAt',
+            'resumeFileName', 'resumeMimeType', 'resumeStorageKey',
+            'resumeStorageProvider', 'resumeSizeBytes', 'resumeUploadedAt',
+            'extractionStatus', 'extractionError',
             'verificationStatus', 'verifiedAt', 'employmentHistory', 'education',
             'certifications', 'technicalSkills', 'transferableSkills',
             'leadershipExperience', 'accomplishments', 'projects',
             'resumeVersions', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
+      }
+
+      // Owner-isolated persistent resume blobs (fallback when Storage bucket is not active)
+      match /resumeBlobs/{blobId} {
+        allow get: if isValidId(userId) && isValidId(blobId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(blobId)
+          && isOwner(userId)
+          && isValidResumeBlob(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(blobId) && isOwner(userId);
       }
 
       // Career preferences subcollection
@@ -331,6 +483,66 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
       }
 
+      // Multiple career search profiles subcollection
+      match /searchProfiles/{searchProfileId} {
+        allow get: if isValidId(userId) && isValidId(searchProfileId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(searchProfileId)
+          && isOwner(userId)
+          && isValidSearchProfile(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(searchProfileId)
+          && isOwner(userId)
+          && isValidSearchProfile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'enabled', 'priority', 'autoDiscover', 'preferences', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(searchProfileId) && isOwner(userId);
+      }
+
+      // Scheduled discovery config subcollection
+      match /schedules/{scheduleId} {
+        allow get: if isValidId(userId) && isValidId(scheduleId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(scheduleId)
+          && isOwner(userId)
+          && isValidDiscoverySchedule(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(scheduleId)
+          && isOwner(userId)
+          && isValidDiscoverySchedule(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'frequency', 'preferredTime', 'timeZone',
+            'maxLeadsPerSearch', 'minQualificationThreshold', 'activeSearchProfileIds',
+            'notificationsEnabled', 'schedulerProvisioned', 'lastRunAt', 'nextRunAt',
+            'lastRunStatus', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(scheduleId) && isOwner(userId);
+      }
+
+      // Discovery runs history subcollection
+      match /discoveryRuns/{runId} {
+        allow get: if isValidId(userId) && isValidId(runId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(runId)
+          && isOwner(userId)
+          && isValidDiscoveryRun(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(runId) && isOwner(userId);
+      }
+
       // Discovered & tracked job records
       match /jobs/{jobId} {
         allow get: if isValidId(userId) && isValidId(jobId) && isOwner(userId);
@@ -348,17 +560,20 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Update application status, notes, applied metadata
+            // Action: Update application status, recruiter metadata, archive, notes, applied metadata
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'appliedAt', 'resumeVersionUsed', 'notes', 'updatedAt'
+              'status', 'appliedAt', 'resumeVersionUsed', 'recruiterName',
+              'recruiterEmail', 'hiringManager', 'archived', 'notes', 'updatedAt'
             ]) ||
             // Action: Update AI qualification analysis or manual override
             incoming().diff(existing()).affectedKeys().hasOnly([
               'qualificationAnalysis', 'status', 'updatedAt'
             ]) ||
-            // Action: Verify / mark expired or duplicate
+            // Action: Verify / consolidate duplicate source / mark expired or closed
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'dateLastVerified', 'isExpired', 'isDuplicate', 'duplicateOfJobId', 'status', 'updatedAt'
+              'dateLastVerified', 'postingStatus', 'verificationNote',
+              'additionalSources', 'isExpired', 'isDuplicate',
+              'duplicateOfJobId', 'status', 'updatedAt'
             ])
           );
         allow delete: if isValidId(userId) && isValidId(jobId) && isOwner(userId);

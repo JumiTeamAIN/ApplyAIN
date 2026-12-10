@@ -284,6 +284,7 @@ export async function importJobFromUrl(rawUrl: string): Promise<DiscoveredJobPay
 export async function verifyJobUrlStatus(rawUrl: string): Promise<{
   verifiedAt: string;
   isExpired: boolean;
+  postingStatus: 'Active' | 'Expired' | 'Closed' | 'Unverified';
   httpStatus: number | null;
   note: string;
 }> {
@@ -292,6 +293,7 @@ export async function verifyJobUrlStatus(rawUrl: string): Promise<{
     return {
       verifiedAt,
       isExpired: false,
+      postingStatus: 'Unverified',
       httpStatus: null,
       note: 'No application URL recorded to verify.',
     };
@@ -312,8 +314,19 @@ export async function verifyJobUrlStatus(rawUrl: string): Promise<{
       return {
         verifiedAt,
         isExpired: true,
+        postingStatus: 'Expired',
         httpStatus: response.status,
         note: `Posting returned HTTP ${response.status} and appears closed or removed.`,
+      };
+    }
+
+    if (response.status === 429 || response.status >= 500) {
+      return {
+        verifiedAt,
+        isExpired: false,
+        postingStatus: 'Unverified',
+        httpStatus: response.status,
+        note: `Source returned temporary HTTP ${response.status}. Posting retained as Unverified.`,
       };
     }
 
@@ -329,6 +342,7 @@ export async function verifyJobUrlStatus(rawUrl: string): Promise<{
     return {
       verifiedAt,
       isExpired: Boolean(matchedSignal),
+      postingStatus: matchedSignal ? 'Closed' : response.ok ? 'Active' : 'Unverified',
       httpStatus: response.status,
       note: matchedSignal
         ? `Detected closure notice ("${matchedSignal}").`
@@ -338,6 +352,7 @@ export async function verifyJobUrlStatus(rawUrl: string): Promise<{
     return {
       verifiedAt,
       isExpired: false,
+      postingStatus: 'Unverified',
       httpStatus: null,
       note:
         error instanceof Error
