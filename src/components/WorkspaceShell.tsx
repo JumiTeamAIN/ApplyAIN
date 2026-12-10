@@ -12,6 +12,7 @@ import {
   Menu,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type { WorkspaceSection } from '../types/applyain';
@@ -36,6 +37,7 @@ const BASE_NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+  { id: 'advisor', label: 'AI Career Advisor', icon: Sparkles },
   { id: 'profile', label: 'Candidate Profile', icon: FileText },
   { id: 'preferences', label: 'Preferences', icon: SlidersHorizontal },
   { id: 'discovery', label: 'Job Discovery', icon: Compass },
@@ -119,7 +121,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
         <div className="px-5 py-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
           <div className="font-medium text-slate-700">Team AIN</div>
-          <div>Manual-first career intelligence</div>
+          <div>AI-powered career intelligence</div>
         </div>
       </aside>
 
