@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account settings, application goals, and data retention controls.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "dailyGoal": { "type": "integer" },
+        "weeklyGoal": { "type": "integer" },
+        "emailRetentionDays": { "type": "integer" },
+        "gmailConnected": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "dailyGoal", "weeklyGoal", "emailRetentionDays", "gmailConnected", "createdAt", "updatedAt"]
+    },
+    "CandidateProfile": {
+      "title": "CandidateProfile",
+      "description": "Verified candidate resume profile extracted via Gemini and confirmed by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "resumeFileName": { "type": "string", "maxLength": 255 },
+        "resumeMimeType": { "type": "string", "maxLength": 120 },
+        "resumeStorageKey": { "type": "string", "maxLength": 255 },
+        "resumeUploadedAt": { "type": "string", "maxLength": 64 },
+        "verificationStatus": { "type": "string", "enum": ["unverified", "verified"] },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "employmentHistory": { "type": "array" },
+        "education": { "type": "array" },
+        "certifications": { "type": "array" },
+        "technicalSkills": { "type": "array" },
+        "transferableSkills": { "type": "array" },
+        "leadershipExperience": { "type": "array" },
+        "accomplishments": { "type": "array" },
+        "projects": { "type": "array" },
+        "resumeVersions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "verificationStatus", "employmentHistory", "education", "certifications", "technicalSkills", "transferableSkills", "leadershipExperience", "accomplishments", "projects", "resumeVersions", "createdAt", "updatedAt"]
+    },
+    "CareerPreferences": {
+      "title": "CareerPreferences",
+      "description": "Candidate career preferences and mandatory/preferred/flexible restrictions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preferences": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "preferences", "createdAt", "updatedAt"]
+    },
+    "JobRecord": {
+      "title": "JobRecord",
+      "description": "Discovered or manually added job record with AI qualification evaluation and tracker status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employer": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "location": { "type": "string", "maxLength": 180 },
+        "workArrangement": { "type": "string", "enum": ["Remote", "Hybrid", "On-site", "Unspecified"] },
+        "salaryDisclosed": { "type": "boolean" },
+        "salaryMin": { "type": "number" },
+        "salaryMax": { "type": "number" },
+        "salaryCurrency": { "type": "string", "maxLength": 10 },
+        "description": { "type": "string", "maxLength": 25000 },
+        "requiredQualifications": { "type": "array" },
+        "preferredQualifications": { "type": "array" },
+        "educationRequirements": { "type": "string", "maxLength": 1000 },
+        "educationCategory": { "type": "string", "enum": ["mandatory", "preferred", "equivalent_experience", "unspecified"] },
+        "applicationUrl": { "type": "string", "maxLength": 2048 },
+        "originalSource": { "type": "string", "maxLength": 160 },
+        "requisitionId": { "type": "string", "maxLength": 80 },
+        "dateDiscovered": { "type": "string", "maxLength": 64 },
+        "dateLastVerified": { "type": "string", "maxLength": 64 },
+        "isDuplicate": { "type": "boolean" },
+        "isExpired": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "New",
+            "Saved",
+            "Not interested",
+            "Qualification conflict",
+            "Preparing application",
+            "Applied",
+            "Under review",
+            "Assessment requested",
+            "Interview requested",
+            "Interview scheduled",
+            "Rejected",
+            "Offer received",
+            "Withdrawn",
+            "Position closed"
+          ]
+        },
+        "appliedAt": { "type": "string", "maxLength": 64 },
+        "resumeVersionUsed": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "qualificationAnalysis": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "employer", "title", "location", "workArrangement", "salaryDisclosed", "description", "requiredQualifications", "preferredQualifications", "educationRequirements", "educationCategory", "applicationUrl", "originalSource", "dateDiscovered", "dateLastVerified", "isDuplicate", "isExpired", "status", "createdAt", "updatedAt"]
+    },
+    "JobActivity": {
+      "title": "JobActivity",
+      "description": "Chronological activity history entry for a tracked job application.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "maxLength": 64 },
+        "fromStatus": { "type": "string", "maxLength": 64 },
+        "toStatus": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "actor": { "type": "string", "enum": ["user", "email_automation", "ai_engine"] },
+        "reversible": { "type": "boolean" },
+        "reversed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "jobId", "type", "summary", "actor", "reversible", "reversed", "createdAt"]
+    },
+    "RecruitmentEmail": {
+      "title": "RecruitmentEmail",
+      "description": "Classified recruitment email record with matching evidence and review queue status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "senderEmail": { "type": "string", "maxLength": 320 },
+        "employerGuess": { "type": "string", "maxLength": 180 },
+        "receivedAt": { "type": "string", "maxLength": 64 },
+        "bodyExcerpt": { "type": "string", "maxLength": 8000 },
+        "classification": {
+          "type": "string",
+          "enum": [
+            "application_confirmation",
+            "rejection",
+            "interview_invitation",
+            "assessment_request",
+            "additional_info_request",
+            "offer",
+            "position_closed",
+            "ambiguous"
+          ]
+        },
+        "confidence": { "type": "number" },
+        "matchedJobId": { "type": "string", "maxLength": 128 },
+        "matchConfidence": { "type": "number" },
+        "matchEvidence": { "type": "string", "maxLength": 500 },
+        "statusAction": {
+          "type": "string",
+          "enum": ["auto_applied", "queued_manual_review", "approved", "dismissed", "reversed"]
+        },
+        "appliedFromStatus": { "type": "string", "maxLength": 64 },
+        "appliedToStatus": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subject", "senderEmail", "receivedAt", "bodyExcerpt", "classification", "confidence", "matchConfidence", "statusAction", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Security and privacy audit trail for profile, resume, status, and data retention actions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "entityType", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User account preferences and privacy retention settings."
+    },
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/CandidateProfile" },
+      "description": "Verified candidate profile and resume metadata."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CareerPreferences" },
+      "description": "Candidate career preferences and required/preferred/flexible restrictions."
+    },
+    "/users/{userId}/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/JobRecord" },
+      "description": "User-scoped discovered and tracked job opportunities."
+    },
+    "/users/{userId}/jobs/{jobId}/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/JobActivity" },
+      "description": "Chronological activity log for each job application."
+    },
+    "/users/{userId}/emails/{emailId}": {
+      "schema": { "$ref": "#/entities/RecruitmentEmail" },
+      "description": "Classified recruitment email records and manual review queue items."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "User-scoped security and privacy audit logs."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ApplyAIN by Team AIN",
+  "description": "AI-powered career intelligence, qualification matching, application tracking, and recruitment analytics platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
