@@ -67,7 +67,7 @@ test('modelManager suppresses raw API error messages when all models fail', asyn
     },
     (err: Error) => {
       assert.ok(!err.message.includes('secret_key_xyz'));
-      assert.ok(err.message.toLowerCase().includes('demand is temporarily high'));
+      assert.ok(err.message.toLowerCase().includes('quota is exhausted'));
       return true;
     },
   );
