@@ -78,19 +78,38 @@ function createApp() {
           return;
         }
 
-        const extracted = await parseResumeBuffer(file.buffer, file.mimetype);
         const stored = await saveUserResume(uid, file.originalname, file.mimetype, file.buffer);
-
-        res.json({
-          storage: stored,
-          extracted,
-        });
+        res.json({ storage: stored });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Resume extraction failed.';
-        res.status(400).json({ error: message });
+        res.status(500).json({ error: 'Could not save resume. Please try again.' });
       }
     },
   );
+
+  // Extract an already uploaded resume; owner identity comes from verified auth.
+  app.post('/api/resume/extract', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const key = req.body?.storageKey;
+    if (typeof key !== 'string' || !/^[a-f0-9-]+\.(pdf|docx)$/.test(key)) {
+      res.status(400).json({ error: 'Invalid resume reference.' });
+      return;
+    }
+    let stored: Awaited<ReturnType<typeof readUserResume>>;
+    try {
+      stored = await readUserResume(uid, key);
+    } catch {
+      res.status(404).json({ error: 'Resume file is unavailable. Please upload it again.' });
+      return;
+    }
+    try {
+      const mimeType = stored.ext === '.pdf' ? 'application/pdf' :
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      const extracted = await parseResumeBuffer(stored.buffer, mimeType);
+      res.json({ extracted });
+    } catch {
+      res.status(503).json({ error: 'Resume analysis could not complete. Retry analysis or enter your profile manually.' });
+    }
+  });
 
   // Download own stored resume
   app.get('/api/resume/download/:storageKey', requireAuth, async (req: AuthenticatedRequest, res) => {
